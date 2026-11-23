@@ -1,0 +1,79 @@
+[project]
+name = "fleet"
+version = "0.1.0"
+description = "Corner fleet control plane: run/attempt ledger, leases, admission, sentinel, MCP tool surface"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = [
+    "aiohttp>=3.9",
+    "asyncpg>=0.29",
+    "httpx>=0.27",
+    "pydantic>=2",
+    "pyyaml>=6",
+    "click>=8.1",
+    # `automations[].cron` — 5-field crontab evaluated in `timezone`.
+    "croniter>=2",
+    "mcp>=1.2",
+    # Session logs are zstd-compressed. Without this every attempt's token
+    # usage reads zero, and a budget that never sees a token never trips.
+    "zstandard>=0.22",
+]
+
+[project.optional-dependencies]
+# The Playwright *driver*. The browser it drives runs in the pod, which already
+# carries Chromium (deploy/pod/Dockerfile, #137) — this is only the client the
+# host-side `browser.*` tools talk CDP with. Kept optional so a node that runs
+# no UI suite does not install it, and so `browser.*` fails with `unavailable`
+# rather than at import.
+browser = ["playwright>=1.49"]
+dev = [
+    "pytest>=8",
+    "pgserver>=0.1.4",
+    "pytest-timeout>=2.3",
+    "pytest-asyncio>=0.24",
+    "ruff>=0.6",
+    "pytest-cov>=7.1.0",
+]
+
+[project.scripts]
+fleet = "fleet.cli:main"
+fleetd = "fleet.daemon:main"
+fleet-mcp = "fleet.mcp_server:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/fleet"]
+# Workflows and prompts are data, not code — but the loop resolves both
+# relative to the package when it is installed: `workflows_dir()` falls back to
+# a `workflows/` next to this file, and prompt paths resolve against the
+# workflow dir's parent. A wheel that ships only `fleet/` leaves both pointing
+# at nothing, so an installed daemon with no workflows/ next to config.yaml
+# silently runs with no workflows at all — no trigger labels, no fix-stage
+# tool allowlist, no prompt version (#182).
+force-include = { workflows = "fleet/workflows", prompts = "fleet/prompts", automations = "fleet/automations" }
+
+[tool.ruff]
+line-length = 120
+target-version = "py312"
+# docs/ holds design notes, not shipped code.
+extend-exclude = ["docs/"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B", "W"]
+
+[tool.pytest.ini_options]
+# tests/test_import_metrics.py imports the one-off script under scripts/
+pythonpath = ["scripts"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+markers = [
+    # Needs something the machine may not have (today: Playwright's Chromium).
+    # `-m "not integration"` is the offline run.
+    "integration: needs a real browser; skipped when it is not installed",
+]

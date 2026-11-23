@@ -1,0 +1,124 @@
+# W1 — the bug-fix workflow (spec §8b). The loop executes this list; it does
+# not hard-code the stages. `${…}` resolves against config.yaml.
+name: bugfix
+trigger:
+  labels: [bug]
+stages:
+  - id: triage
+    pod: { harness: rules }          # v1: label rules, no model call
+
+  - id: fix
+    attempts: 3
+    prompt: prompts/fix.md
+    pod:
+      harness: ${harness.ic}
+      model: ${models.ic}
+      tools:
+        - task.plan
+        - git.status
+        - ci.status
+        - ci.logs
+        - crew.send
+        - crew.broadcast
+        - crew.inbox
+        - crew.ack
+        - crew.handoff
+        - crew.respond
+        - crew.status
+        - advice.request
+        - advice.get
+        - git.diff
+        - git.commit
+        - git.push
+        - gitea.comment
+        - gitea.pr.open
+        # The superseded half of a replacement PR: whoever opens the new one
+        # closes the old one, in the same attempt (#201 `supersede`).
+        - gitea.pr.close
+        - gitea.issue.create
+        - gitea.issue.resolve
+        # Pods look up related issues/PRs before opening a duplicate; without
+        # this line that call was denied 77 times in 12h (2026-09-11).
+        - gitea.search
+        - tests.run
+        - build.run
+        # One honest invocation of what changed, recorded as `real-run` (#201).
+        # The `ui`, `api` and `feature` classes require that evidence, and this
+        # allowlist is enforced: without the line the pod is asked for a run it
+        # is denied the tool to perform.
+        - real.run
+        # The `ui` change class requires `screenshot` evidence, and this
+        # allowlist is enforced (#97): without this line the pod is told to
+        # photograph the defect and then denied the only tool that can.
+        - browser.screenshot
+        - ask
+        - eject
+        - partial
+        - claim
+        - release
+        - claims
+        - announce
+        - inbox
+
+  - id: verify
+    # The pre-open checklist (#201). `tests-red-green` is recorded by a tool;
+    # the rest are derived from the diff at this stage and then recorded, so the
+    # merge stage's re-check reads them like any other evidence name. `real-run`
+    # is not here on purpose — it belongs to the change class (`ui`, `api`,
+    # `feature`), because a pure-refactor bugfix has nothing to invoke.
+    gates: [tests-red-green, findings-addressed, sourced-data, ask-before-policy, algorithm-doc, supersede, pr-body]
+
+  - id: push
+
+  - id: ci
+    wait: combined_status
+
+  # Routine review stays one local-first critic with normal routing budgets.
+  # Full Ultrareview requires an explicit request and a separate watched run.
+  - id: review
+    independent_of: fix              # model OR prompt version must differ
+    max_holds: 2
+    verdicts: { approved: merge, held: fix, advisory: park }
+    pod:
+      harness: ${harness.review}
+      model: ${models.review}
+      prompt: prompts/critic.md
+      read_only: true
+      effort: xhigh
+      dsh:
+        subagents: 0
+        native_bash: false
+        compaction: true
+      tools: [git.diff, git.status, tests.run, build.run, gitea.search, gitea.comment, ci.status, ci.logs, announce, inbox, crew.send, crew.broadcast, crew.inbox, crew.ack, crew.respond, crew.status, review.verdict]
+
+  # A second, hostile review for a defined risk class only (#199). It is a
+  # no-op for every route the risk rules do not select — the handler looks the
+  # route's risk labels and the attempt's changed paths up against
+  # `risk_paths` in config.yaml and returns straight to `merge` when neither
+  # fires. When it does fire, its verdict gates the merge through the
+  # `adversary_approved` requirement below, and `held` sends the author back in
+  # with the adversary's findings the way a critic hold does.
+  - id: adversarial-review
+    independent_of: review           # a second pass by the first critic's configuration is advisory
+    max_holds: 2
+    verdicts: { approved: merge, held: fix, advisory: park }
+    pod:
+      harness: ${harness.review}
+      model: ${models.adversary}
+      prompt: prompts/adversary.md
+      read_only: true
+      # `build.run` is the difference from the critic's set: the brief asks for
+      # traced inputs, exported to a scratch dir and actually run.
+      tools: [git.diff, git.status, tests.run, build.run, gitea.search, gitea.comment, ci.status, ci.logs, review.verdict]
+
+  - id: merge
+    # `up_to_date`: the head must contain the current base head, or what CI
+    # went green on is not what would land (#200). Unmet, it is not a park:
+    # the fleet merges the base in and the branch re-enters `ci`.
+    requires: [approved, ci_green, up_to_date, no_overlap, evidence_complete, adversary_approved]
+
+  - id: smoke
+    run: staging_smoke
+
+  - id: close
+    by: author

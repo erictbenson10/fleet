@@ -1,0 +1,55 @@
+[Unit]
+Description=fleet daemon (reconcile loop, sentinel, admission)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+# Privilege split: the daemon itself (DB access, Gitea token, git clones,
+# `systemctl restart fleetd`) has one set of needs; the harness pods the
+# sentinel spawns (docs/IMPLEMENTATION.md §4) must run as the unprivileged
+# uid `agent` (same uid the sandbox uses on 101 today) so a pod can never
+# read fleetd's secrets or touch another pod's workspace.
+#
+# A dedicated User=fleet daemon account can't itself spawn a process as a
+# *different* uid (agent) without either sudo -u agent (needs a sudoers
+# rule + sudo installed) or a setuid helper binary — both are more moving
+# parts than v1 needs on a single-node box. Simplest: fleetd runs as root,
+# sandboxed by ProtectSystem=strict + an explicit ReadWritePaths allowlist,
+# and drops privilege per pod in-process — each harness subprocess is
+# started as `subprocess.Popen(..., user="agent", group="agent")` (or the
+# asyncio equivalent), which sets the child's uid/gid before exec via
+# os.setuid/setgid, same primitive sudo itself relies on. fleetd's own code,
+# config, and .gitea/workflows/ stay outside agent's write access (the
+# `fences` list in config.example.yaml), so root-owned files are still the
+# actual enforcement boundary, not this Type=root convenience.
+#
+# If a future pass needs stricter separation (e.g. multi-tenant nodes),
+# switch to a small setuid helper and drop this to User=fleet; keep
+# ReadWritePaths as-is either way.
+EnvironmentFile=/opt/fleet/.env
+EnvironmentFile=-/etc/fleet/meetings.env
+WorkingDirectory=/opt/fleet
+ExecStart=/opt/fleet/.venv/bin/fleetd --config /opt/fleet/config.yaml
+MemoryHigh=10G
+MemoryMax=12G
+Restart=on-failure
+RestartSec=15
+# SIGTERM only the daemon; it drains authors, critics and their MCP children.
+# A stuck daemon still gets the entire cgroup killed at the stop deadline.
+KillMode=mixed
+# Default drain (600s) plus cleanup; rollout.py installs a config-derived override.
+TimeoutStopSec=660
+
+ProtectSystem=strict
+ReadWritePaths=/var/lib/fleet /opt/fleet
+
+# Without this, every dsh pod dies before it does any work: `ProtectSystem=strict`
+# leaves /tmp read-only, and dsh's `@deepseek-ai/dsh-spill-local` plugin mkdtemps
+# `/tmp/dsh-spill-XXXXXX` while the plugin tree loads — EROFS, "plugin tree failed
+# to load", failure_class=harness, and the run parks on the second identical
+# failure without ever reaching the model. A private /tmp is also the right
+# boundary for a pod's scratch: it is the service's own, and it goes away with it.
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

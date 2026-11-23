@@ -1,0 +1,41 @@
+# C6 — the triage workflow (docs/AUTOMATIONS.md §3, §5.6).
+#
+# Report-shaped: this pod writes no code. Its deliverable is labels on *other*
+# issues plus a table on its own batch issue, so there is no verify/push/ci/
+# review/merge stage in this file and therefore none runs. `deliverable: report`
+# says the same thing to the sentinel: "no changes produced" is not a failure
+# here, a missing report is.
+#
+# `fleet:triage` is not in `labels.trigger` on purpose. The `automations:` entry
+# that names `workflow: triage` is the authority for its own label (§2.1), the
+# same way `labels.trigger` is the authority for `bug`.
+name: triage
+priority: low
+trigger:
+  labels: [fleet:triage]
+change_class: report
+stages:
+  - id: triage
+    pod: { harness: rules }        # the label rules, as everywhere else
+
+  - id: fix                        # keep the id: the loop looks the pod stage up by it
+    attempts: 2
+    prompt: prompts/triage.md
+    deliverable: report
+    pod:
+      harness: ${harness.ic}
+      model: ${models.ic}
+      tools:
+        # Read the listed issues, and the repo's existing labels for calibration.
+        - gitea.search
+        # The write path: labels and one line of rationale on each listed
+        # issue, then the table on the batch issue itself.
+        - gitea.label
+        - gitea.comment
+        # A batch it cannot judge is a question for a human, not a guess.
+        - ask
+        - eject
+        - announce
+
+  - id: close
+    by: author

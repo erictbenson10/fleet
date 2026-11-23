@@ -1,0 +1,35 @@
+{
+  "upstream": "https://github.com/deepseek-ai/deepseek-harness.git",
+  "mirror": "https://git.example.internal/cornerstone/deepseek-harness",
+  "commit": "183f08e9c6dde7e36cd2318eaee70b0da08fb35e",
+  "version": "0.1.5-rc.1",
+  "archive_sha256": "571b5b98746822e44602f158a87c5da67d02b67ee27405353ddeece46c9ca0ce",
+  "upstream_lock_sha256": "a6515566578a26c29b5faddaf94abb5ec452ce6e533f8957e813328ebd4b3c27",
+  "base_image": "fleet-pod:5",
+  "base_image_id": "sha256:3310912ac68865d15908875e50b065ad9c5bac386d625e047d9ad5a775a1a745",
+  "pnpm_version": "11.11.0",
+  "pnpm_url": "https://registry.npmjs.org/pnpm/-/pnpm-11.11.0.tgz",
+  "pnpm_sha256": "85ef2eff216a1ae90804c00c8dfbfa6685353644650d10906a893c05aedcd884",
+  "overrides": {
+    "js-yaml@>=4 <4.3.2": "4.3.2",
+    "pnpm@>=11 <11.11.0": "11.11.0",
+    "undici@>=7 <7.29.0": "7.29.0",
+    "fast-uri@>=3 <3.1.6": "3.1.6",
+    "ip-address@<=10.3.0": "10.3.1",
+    "brace-expansion@>=2 <3": "2.1.4",
+    "brace-expansion@>=3 <5.0.9": "5.0.9",
+    "nanoid@<3.3.18": "3.3.18",
+    "postcss@<=8.5.17": "8.5.18",
+    "browserslist@<=4.28.6": "4.28.7",
+    "sharp@<0.35.4": "0.35.4",
+    "vite@>=6 <6.4.3": "6.4.3",
+    "protobufjs@>=7 <7.6.5": "7.6.5",
+    "hono@<4.13.5": "4.13.5",
+    "@hono/node-server@<1.19.15": "1.19.15",
+    "qs@<6.16.0": "6.16.0"
+  },
+  "lock_sha256": "7b0fa7cb5976829e821bd9ce020975c1a30774bcfd17803d3052999188e12223",
+  "patches": {
+    "image-request-count.patch": "9b3f4f664ca941936a9d6f7c76e939070032aed6ff5e6d349c0bee6c6be51611"
+  }
+}

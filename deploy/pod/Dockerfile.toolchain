@@ -1,0 +1,197 @@
+# fleet-pod — the throwaway sandbox one attempt runs inside (cornerstone/fleet#51).
+#
+# The contract with the sentinel is *paths*, not packages. A pod is launched as
+#   docker exec -u agent -w <workspace> <cid> <harness.dsh.node> <harness.dsh.bin> ...
+# with the host's `/var/lib/fleet/work/<attempt>` and `<attempt>.dsh` bind-mounted
+# at **the same absolute paths** inside. So every path fleet already has in
+# `config.yaml` has to resolve here too, unchanged:
+#
+#   harness.dsh.node -> /usr/local/node-22/bin/node
+#   harness.dsh.bin  -> /opt/fleet/dsh/node_modules/.bin/dsh
+#
+# That is why node and dsh live at those exact prefixes rather than wherever the
+# distro would put them: it means zero path translation in the runner, and a
+# config that reads the same whether `sandbox.mode` is `docker` or `none`.
+#
+# What is deliberately NOT here, because the whole point is blast radius:
+#   * no /opt/fleet source tree, no .venv, no config.yaml, no .env
+#   * no Gitea token, no deploy key, no FLEET_PG_URL
+#   * no fleet-mcp — it runs host-side and is reached over streamable-http
+# The profile bundles are not baked in either: they arrive on the bind-mounted
+# DSH_HOME the sentinel copies from `harness.dsh.template_home` per attempt.
+
+FROM debian:trixie-slim
+
+# Pinned to the same versions deploy/bootstrap-ct.sh installs on the host, so a
+# pod and a `sandbox.mode: none` run are the same dsh against the same node.
+ARG NODE_VERSION=v22.23.2
+ARG DSH_VERSION=0.1.1-rc.2
+
+# The bind-mounted workspace is chowned to this uid/gid by the runner before the
+# container starts. They must match the host's `agent` user (999:991 on CT 100,
+# `deploy/fleetd.service`) or the pod cannot write its own tree.
+ARG AGENT_UID=999
+ARG AGENT_GID=991
+
+# /usr/sbin and /sbin are not optional here: `groupadd`/`useradd` live in
+# /usr/sbin, and an explicit PATH that omits them fails the agent-user layer
+# with `groupadd: not found` — *after* the 12-minute npm layer, so it costs a
+# full build to discover. (It did, twice.)
+ENV DEBIAN_FRONTEND=noninteractive \
+    LANG=C.UTF-8 \
+    PATH=/usr/local/node-22/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
+
+# ---------------------------------------------------------------- toolchains
+# build-essential/python3-dev: corner's ingest deps build C extensions under uv.
+# ripgrep + jq: dsh's own tool loop shells out to them constantly.
+# zstd: dsh writes its session log as .jsonl.zst, which the sentinel reads back.
+# passwd: provides groupadd/useradd for the agent-user layer below.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl git xz-utils zstd jq ripgrep procps passwd \
+        build-essential pkg-config \
+        python3 python3-dev python3-venv \
+    && rm -rf /var/lib/apt/lists/*
+
+# ---------------------------------------------------------------- agent user
+# Deliberately *above* node/dsh/uv: the uid is the layer most likely to change
+# (a rebuilt CT renumbers the user), and below the npm layer a one-character
+# edit here costs a twelve-minute rebuild.
+# `useradd` collides with whatever the base image already put at this uid/gid
+# (Debian's `systemd-journal` group sits at 999 on some builds), so clear the
+# way first. The pod runs as this uid and nothing else.
+RUN if getent group  "${AGENT_GID}" >/dev/null; then groupdel "$(getent group  "${AGENT_GID}" | cut -d: -f1)"; fi \
+    && if getent passwd "${AGENT_UID}" >/dev/null; then userdel  "$(getent passwd "${AGENT_UID}" | cut -d: -f1)"; fi \
+    && groupadd -g "${AGENT_GID}" agent \
+    && useradd -u "${AGENT_UID}" -g "${AGENT_GID}" -m -d /var/lib/agent -s /bin/bash agent \
+    && mkdir -p /var/lib/agent && chown -R agent:agent /var/lib/agent
+
+# ------------------------------------------------------------------- node 22
+# Same prefix as the host so `harness.dsh.node` needs no per-mode override.
+RUN mkdir -p /usr/local/node-22 \
+    && curl -fsSL "https://nodejs.org/dist/${NODE_VERSION}/node-${NODE_VERSION}-linux-x64.tar.xz" \
+       | tar -xJ --strip-components=1 -C /usr/local/node-22 \
+    && ln -sf /usr/local/node-22/bin/node /usr/local/bin/node \
+    && ln -sf /usr/local/node-22/bin/npm  /usr/local/bin/npm \
+    && ln -sf /usr/local/node-22/bin/npx  /usr/local/bin/npx \
+    && node --version
+
+# ----------------------------------------------------------------------- dsh
+# NODE_OPTIONS: the default heap OOMs part way through this dependency tree on a
+# memory-capped builder — the same gotcha deploy/bootstrap-ct.sh carries.
+# pnpm is here because `dsh plugin add` shells out to it; the template home is
+# built on the host, but a pod whose profile needs a repair should not be wedged
+# by a missing binary.
+RUN mkdir -p /opt/fleet/dsh \
+    && NODE_OPTIONS=--max-old-space-size=6144 \
+       npm i --silent --prefix /opt/fleet/dsh "@deepseek-ai/dsh@${DSH_VERSION}" \
+    && NODE_OPTIONS=--max-old-space-size=6144 npm i -g --silent pnpm \
+    && ln -sf /usr/local/node-22/bin/pnpm /usr/local/bin/pnpm \
+    && test -x /opt/fleet/dsh/node_modules/.bin/dsh
+
+# ------------------------------------------------------------------------ uv
+# Repo toolchain: corner's ingest/mcp are uv projects, and `tests.run` inside a
+# pod is `uv run pytest`. Installed to a system prefix so it is on PATH for the
+# unprivileged agent uid without a per-pod install.
+RUN curl -LsSf https://astral.sh/uv/install.sh \
+      | env UV_INSTALL_DIR=/usr/local/bin INSTALLER_NO_MODIFY_PATH=1 sh \
+    && uv --version
+
+# -------------------------------------------------------------------- uv 3.12
+# The base image's python3 is trixie's 3.13, and with no other choice uv builds
+# a 3.13 venv for every project whose `requires-python` accepts it. CI runs the
+# suite on 3.12 (ghcr.io/astral-sh/uv:python3.12-bookworm), and a project's dev
+# extras may carry cp312-only wheels — fleet's own pgserver does — so `uv sync
+# --extra dev` dies on the missing cp313 wheel and `uv run pytest` falls back
+# to an ad-hoc tool env without the project: ModuleNotFoundError in conftest
+# (cornerstone/fleet#238). Ship 3.12 and make it uv's default:
+#   * UV_PYTHON_INSTALL_DIR is a system prefix, not ~root: the pod runs as
+#     `agent` and a root-home install would be unreadable by the uid it serves
+#     (same rule as the browser layer). docker exec inherits the container's
+#     env, so the var reaches every process the sentinel starts.
+#   * /etc/uv/uv.toml sets `python-preference = "only-managed"`: with only a
+#     managed 3.12 installed, every project without its own interpreter choice
+#     gets 3.12 — the one CI runs. It must be `only-managed`, not the default
+#     `managed`: a managed 3.12 next to a system 3.13 would still let uv build
+#     the 3.13 venv, because the preference decides among matching versions,
+#     not between them. A repo that names an interpreter (.python-version,
+#     [tool.uv]) still wins — project config beats the system file — and uv
+#     fetches any other version a project genuinely needs.
+#   * Root installs the seed interpreter, then hands the directory and uv's
+#     locks to the agent so those later downloads can create and extract files.
+#   * This is the uv-project default only. The baseline `python3` stays
+#     trixie's 3.13 for repos that run a bare `python3 -m pytest`.
+ENV UV_PYTHON_INSTALL_DIR=/usr/local/uv-python
+RUN uv python install 3.12 \
+    && uv python find 3.12 \
+    && mkdir -p /etc/uv \
+    && printf 'python-preference = "only-managed"\n' > /etc/uv/uv.toml \
+    && chmod 0644 /etc/uv/uv.toml \
+    && chown -R "${AGENT_UID}:${AGENT_GID}" "$UV_PYTHON_INSTALL_DIR"
+
+# git refuses to operate in a tree it thinks belongs to someone else. The bind
+# mount is chowned to `agent` by the runner, but a repo cloned by fleetd (root)
+# and handed over can still trip the ownership check on the .git dir itself.
+RUN git config --system --add safe.directory '*' \
+    && git config --system user.email 'user@example.com' \
+    && git config --system user.name  'fleet'
+
+# --------------------------------------------------------- repo test toolchain
+# Deliberately its own layer, *below* the twelve-minute npm one, so adding a
+# tool here does not invalidate it.
+#
+# A pod runs the target repo's own test command, and a repo does not always
+# bring its own interpreter. cornerstone/bugfix-testbed runs
+# `python3 -m pytest test_calc.py -v` — a bare system pytest — and got
+# `No module named pytest`, which cost an otherwise complete attempt its
+# "no changes produced" verdict.
+#
+# This is a *baseline*, not an attempt to carry every repo's dependencies:
+# uv-managed repos (cornerstone/corner's ingest and mcp) still build their own
+# venv, and npm repos still install their own node_modules. A repo that needs
+# more than this baseline wants its own image — see SANDBOX_ALGORITHM.md §10.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        python3-pytest python3-pip \
+    && rm -rf /var/lib/apt/lists/* \
+    && python3 -m pytest --version
+
+# ------------------------------------------------------------------- browser
+# A pod that cannot open a browser cannot work a UI issue, and UI is where the
+# target repo's backlog actually lives: 23 of cornerstone/corner's 50 open
+# issues are `area:ui`, and they route to a human today because a screenshot is
+# an artifact somebody must judge rather than a gate. A Playwright test is a
+# gate — red-then-green works exactly as it does for a unit test, and the same
+# revert-and-rerun check verifies it.
+#
+# LOCKSTEP RULE, inherited from corner's own CI (.gitea/workflows/ci.yml
+# client-e2e): this version MUST equal the `@playwright/test` version pinned in
+# the target repo's client/package.json. The browser builds here are keyed to
+# it, and a mismatch fails every test with "Executable doesn't exist at
+# /ms-playwright/chromium_headless_shell-####/…". corner learned that against
+# the v1.56 image with a ^-range that resolved to 1.62. Bump both together.
+#
+# Chromium only. Firefox and WebKit triple the layer for browsers no corner
+# suite runs, and the pod is a work environment, not a compatibility matrix.
+ARG PLAYWRIGHT_VERSION=1.62.0
+
+# Browsers go to a system prefix, not ~agent/.cache: the pod runs unprivileged
+# and this layer installs as root, so a home-directory default would leave the
+# agent uid unable to read what it needs. PLAYWRIGHT_BROWSERS_PATH is exported
+# for every process in the container, including the repo's own `npx playwright`.
+ENV PLAYWRIGHT_BROWSERS_PATH=/usr/local/ms-playwright
+RUN npx --yes "playwright@${PLAYWRIGHT_VERSION}" install --with-deps chromium \
+    && chmod -R a+rX "$PLAYWRIGHT_BROWSERS_PATH" \
+    && rm -rf /var/lib/apt/lists/*
+
+USER agent
+WORKDIR /var/lib/agent
+
+# The runner starts the container with a reaping init — `sh -c POD_INIT`, a
+# shell `wait` loop, not `sleep infinity` (`sandbox.py`): the pod's PID 1 is
+# the only thing that collects the orphans a job teardown leaves behind, and
+# an init that never waits turns each one into a zombie until the pids ceiling
+# wedges every fork in the pod (#127). The pod is driven with `docker exec`;
+# a pod that somehow loses its exec still exits with the sandbox.
+#
+# The CMD below is a fallback the runner never uses — it always passes the
+# command explicitly — and is not what a pod runs.
+CMD ["sleep", "infinity"]

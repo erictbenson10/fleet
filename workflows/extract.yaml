@@ -1,0 +1,60 @@
+# W6 — the first `extract` workflow: PPRBD plan-set extraction (#222).
+#
+# Nothing here is about a Gitea issue. A run is keyed by a *subject* — a
+# document, named by its content hash — and it exists only because a client
+# posted it (`trigger: {submit: true}`); the label scan never opens one, and
+# `labels.trigger` in config.yaml has nothing to say about a workflow no label
+# can start. The submitter is corner's `pprbd_plan_attributes` asset (corner
+# #1745), and it is also the consumer: fleet delivers an artifact, corner
+# writes the golden rows. No pod ever holds a prod database credential.
+#
+# `executor: extract` selects the runner engine. Its stages come in two kinds:
+#
+#   * stages with `pod.entry` are executed by the `runner` harness inside the
+#     attempt's checkout — `python -m <entry> --subject <ref> --out <dir>`;
+#   * every stage after the last of those is fleet's own work, run by the
+#     reconcile loop's stage engine exactly as `verify`/`merge`/`close` are.
+#
+# One attempt runs the whole entry chain against one lease and one checkout.
+# `attempts:` on an entry stage is a retry of that entrypoint in place.
+name: plan-extract
+priority: high
+executor: extract
+# Scanned plans use multiple sequential crop calls per page. Preserve token
+# and stall guards while allowing a bounded three hours for the whole chain.
+pod_budget:
+  wall_s: 10800
+trigger:
+  submit: true
+
+stages:
+  # Pages → PNGs and a per-page text layer, into the artifact directory. No
+  # model: this is pymupdf, and giving it a lease's model would reserve KV for a
+  # stage that never calls one.
+  - id: render
+    pod: { harness: runner, entry: ingest.lib.plan_extract.render }
+
+  # cover_form → regex → llm_text → llm_vision over ALL pages. Two tries,
+  # because the failure this retries is a model server hiccup mid-document and
+  # a second pass is cheaper than losing the render.
+  - id: extract
+    attempts: 2
+    pod:
+      harness: runner
+      entry: ingest.lib.plan_extract.extract
+      model: ${models.extract}
+      effort: low
+
+  # Fleet's gates, over the bytes the pod produced — not evidence the pod
+  # reported about itself. Order matters: `schema` failing short-circuits the
+  # rest, because every later gate reads the facts list. A failing gate holds
+  # the run with the gate's name, and the submitter never sees the artifact.
+  # See src/fleet/gates.py for what each one actually checks.
+  - id: validate
+    gates: [schema, evidence-in-text, plausible-ranges, no-derived-numbers, citations-complete]
+
+  # The artifact is recorded on the run; the submitter polls `GET /api/runs/{id}`
+  # and pulls it. `by: submitter` says who consumes the result — fleet has no
+  # issue to close and does not write to corner's tables.
+  - id: deliver
+    by: submitter

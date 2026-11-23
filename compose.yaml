@@ -1,0 +1,55 @@
+# Fleet's terminal dashboard over a seeded demo ledger, on your own machine.
+# Nothing here talks to an issue tracker or a model, and no port is published:
+# Postgres is reachable only from the other containers in this project.
+#
+#   docker compose up -d                       # build, start Postgres, apply the schema, seed the demo
+#   docker compose run --rm fleet watch --once --width 100 --height 30
+#   docker compose run --rm fleet watch        # interactive: ? lists the keys, q quits
+#   docker compose down -v                     # remove the containers, network and data
+name: fleet-quickstart
+
+x-fleet: &fleet
+  build:
+    context: .
+    dockerfile: deploy/demo/Dockerfile
+  image: fleet-quickstart:local
+  environment:
+    # A throwaway password for a database that exists only in the volume below.
+    FLEET_PG_URL: postgresql://fleet:fleet@postgres:5432/fleet
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: fleet
+      POSTGRES_PASSWORD: fleet
+      POSTGRES_DB: fleet
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      # Over TCP: on first start the image initialises the database with a
+      # socket-only server, and a socket check would pass before it is ready.
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "fleet", "-d", "fleet"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  # One-shot: apply the schema and seed the demo scene, then exit. Both steps
+  # are idempotent, so running `up` again leaves the existing scene alone.
+  demo:
+    <<: *fleet
+    entrypoint: ["sh", "-c", "fleet db migrate && fleet demo --seed"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # The CLI, for `docker compose run --rm fleet <command>`. `up` does not start it.
+  fleet:
+    <<: *fleet
+    profiles: [cli]
+    depends_on:
+      demo:
+        condition: service_completed_successfully
+
+volumes:
+  pgdata:

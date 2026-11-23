@@ -1,0 +1,77 @@
+2026-09-06T21:00:01Z [36m##[group]Run tests (error handling)[0m
+2026-09-06T21:00:02Z tests/test_thing.py::test_case_2 PASSED
+2026-09-06T21:00:03Z tests/test_thing.py::test_case_3 PASSED
+2026-09-06T21:00:04Z tests/test_thing.py::test_case_4 PASSED
+2026-09-06T21:00:05Z tests/test_thing.py::test_case_5 PASSED
+2026-09-06T21:00:06Z tests/test_thing.py::test_case_6 PASSED
+2026-09-06T21:00:07Z tests/test_thing.py::test_case_7 PASSED
+2026-09-06T21:00:08Z tests/test_thing.py::test_case_8 PASSED
+2026-09-06T21:00:09Z tests/test_thing.py::test_case_9 PASSED
+2026-09-06T21:00:10Z tests/test_thing.py::test_case_10 PASSED
+2026-09-06T21:00:11Z tests/test_thing.py::test_case_11 PASSED
+2026-09-06T21:00:12Z tests/test_thing.py::test_case_12 PASSED
+2026-09-06T21:00:13Z tests/test_thing.py::test_case_13 PASSED
+2026-09-06T21:00:14Z tests/test_thing.py::test_case_14 PASSED
+2026-09-06T21:00:15Z tests/test_thing.py::test_case_15 PASSED
+2026-09-06T21:00:16Z tests/test_thing.py::test_case_16 PASSED
+2026-09-06T21:00:17Z tests/test_thing.py::test_case_17 PASSED
+2026-09-06T21:00:18Z tests/test_thing.py::test_case_18 PASSED
+2026-09-06T21:00:19Z tests/test_thing.py::test_case_19 PASSED
+2026-09-06T21:00:20Z tests/test_thing.py::test_case_20 PASSED
+2026-09-06T21:00:21Z tests/test_thing.py::test_case_21 PASSED
+2026-09-06T21:00:22Z tests/test_thing.py::test_case_22 PASSED
+2026-09-06T21:00:23Z tests/test_thing.py::test_case_23 PASSED
+2026-09-06T21:00:24Z tests/test_thing.py::test_case_24 PASSED
+2026-09-06T21:00:25Z tests/test_thing.py::test_case_25 PASSED
+2026-09-06T21:00:26Z tests/test_thing.py::test_case_26 PASSED
+2026-09-06T21:00:27Z tests/test_thing.py::test_case_27 PASSED
+2026-09-06T21:00:28Z tests/test_thing.py::test_case_28 PASSED
+2026-09-06T21:00:29Z tests/test_thing.py::test_case_29 PASSED
+2026-09-06T21:00:30Z tests/test_thing.py::test_case_30 PASSED
+2026-09-06T21:00:31Z tests/test_thing.py::test_case_31 PASSED
+2026-09-06T21:00:32Z tests/test_thing.py::test_case_32 PASSED
+2026-09-06T21:00:33Z tests/test_thing.py::test_case_33 PASSED
+2026-09-06T21:00:34Z tests/test_thing.py::test_case_34 PASSED
+2026-09-06T21:00:35Z tests/test_thing.py::test_case_35 PASSED
+2026-09-06T21:00:36Z tests/test_thing.py::test_case_36 PASSED
+2026-09-06T21:00:37Z tests/test_thing.py::test_case_37 PASSED
+2026-09-06T21:00:38Z tests/test_thing.py::test_case_38 PASSED
+2026-09-06T21:00:39Z tests/test_thing.py::test_case_39 PASSED
+2026-09-06T21:01:00Z ##[endgroup]
+2026-09-06T21:01:01Z pushing with git push https://oauth2:abc123def456@git.example.internal/cornerstone/corner.git
+2026-09-06T21:01:02Z client/__tests__/features/thing.test.tsx passed (2 assertions)
+2026-09-06T21:01:03Z client/__tests__/features/thing.test.tsx passed (3 assertions)
+2026-09-06T21:01:04Z client/__tests__/features/thing.test.tsx passed (4 assertions)
+2026-09-06T21:01:05Z client/__tests__/features/thing.test.tsx passed (5 assertions)
+2026-09-06T21:01:06Z client/__tests__/features/thing.test.tsx passed (6 assertions)
+2026-09-06T21:01:07Z client/__tests__/features/thing.test.tsx passed (7 assertions)
+2026-09-06T21:01:08Z client/__tests__/features/thing.test.tsx passed (8 assertions)
+2026-09-06T21:01:09Z client/__tests__/features/thing.test.tsx passed (9 assertions)
+2026-09-06T21:01:10Z client/__tests__/features/thing.test.tsx passed (10 assertions)
+2026-09-06T21:01:11Z client/__tests__/features/thing.test.tsx passed (11 assertions)
+2026-09-06T21:01:12Z client/__tests__/features/thing.test.tsx passed (12 assertions)
+2026-09-06T21:01:13Z client/__tests__/features/thing.test.tsx passed (13 assertions)
+2026-09-06T21:01:14Z client/__tests__/features/thing.test.tsx passed (14 assertions)
+2026-09-06T21:01:15Z client/__tests__/features/thing.test.tsx passed (15 assertions)
+2026-09-06T21:01:16Z client/__tests__/features/thing.test.tsx passed (16 assertions)
+2026-09-06T21:01:17Z client/__tests__/features/thing.test.tsx passed (17 assertions)
+2026-09-06T21:01:18Z client/__tests__/features/thing.test.tsx passed (18 assertions)
+2026-09-06T21:01:19Z client/__tests__/features/thing.test.tsx passed (19 assertions)
+2026-09-06T21:01:20Z client/__tests__/features/thing.test.tsx passed (20 assertions)
+2026-09-06T21:01:21Z client/__tests__/features/thing.test.tsx passed (21 assertions)
+2026-09-06T21:01:22Z client/__tests__/features/thing.test.tsx passed (22 assertions)
+2026-09-06T21:01:23Z client/__tests__/features/thing.test.tsx passed (23 assertions)
+2026-09-06T21:01:24Z client/__tests__/features/thing.test.tsx passed (24 assertions)
+2026-09-06T21:01:25Z client/__tests__/features/thing.test.tsx passed (25 assertions)
+2026-09-06T21:01:26Z client/__tests__/features/thing.test.tsx passed (26 assertions)
+2026-09-06T21:01:27Z client/__tests__/features/thing.test.tsx passed (27 assertions)
+2026-09-06T21:01:28Z client/__tests__/features/thing.test.tsx passed (28 assertions)
+2026-09-06T21:01:29Z client/__tests__/features/thing.test.tsx passed (29 assertions)
+2026-09-06T21:02:00Z FAIL client/__tests__/features/campaigns/CriteriaWizard.test.tsx
+2026-09-06T21:02:01Z   ● CriteriaWizard › renders the asset class chips
+2026-09-06T21:02:02Z     expect(received).toEqual(expected) // deep equality
+2026-09-06T21:02:03Z     - Expected  - 1
+2026-09-06T21:02:04Z     + Received  + 1
+2026-09-06T21:02:05Z Tests:       1 failed, 412 passed, 413 total
+2026-09-06T21:02:06Z [31m##[error]Process completed with exitcode 1.[0m
+2026-09-06T21:02:07Z Cleaning up orphan processes

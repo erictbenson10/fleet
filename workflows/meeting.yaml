@@ -1,0 +1,15 @@
+# Native service workflow; never routed to a code-editing pod.
+name: meeting
+executor: meeting
+stages:
+  - id: transcribe
+  - id: save_transcript
+  - id: share_transcript
+  - id: minutes
+    prompt: prompts/meeting-minutes.md
+    pod: {model: "${models.ic}"}
+  - id: save_minutes
+  - id: share_minutes
+  - id: notify
+  - id: followups
+  - id: ntfy

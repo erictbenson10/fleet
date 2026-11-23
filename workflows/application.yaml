@@ -1,0 +1,9 @@
+name: application-inference
+executor: application
+priority: high
+trigger:
+  submit: true
+# The persistent worker supplies one reviewed, versioned inference operation.
+# No pod, repository checkout, entrypoint, shell or agent tool server is created.
+stages:
+  - id: application

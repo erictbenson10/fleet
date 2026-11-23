@@ -1,0 +1,42 @@
+# TCP relay so the fleet CT can read corner's production logs.
+#
+# Loki lives at 10.0.2.12:3100 on services VLAN. The fleet CT (100) is on app VLAN
+# and has no route to it, so `loki.query` and the `logsweep` automation reach it
+# the same way they reach Gitea: through a socat listener on the hypervisor host,
+# bound to the host's mgmt VLAN address that both sides can see.
+#
+# This is the exact shape of the already-deployed fleet-gitea-relay.service
+# (10.0.1.10:3080 -> 10.0.2.10:3000); only the ports and the target differ.
+#
+# INSTALL (on the Proxmox host, as root — NOT from inside the CT):
+#
+#   install -m 0644 fleet-loki-relay.service /etc/systemd/system/
+#   systemctl daemon-reload
+#   systemctl enable --now fleet-loki-relay.service
+#
+#   # scope it to app VLAN, exactly as 3080 is scoped
+#   iptables -A INPUT -s 10.0.3.0/24 -p tcp --dport 3101 -j ACCEPT
+#   iptables -A INPUT -p tcp --dport 3101 -j DROP
+#   # persist however 3080's rules are persisted on this host
+#
+# VERIFY (from the CT):
+#
+#   pct exec 100 -- curl -s -m 5 http://10.0.1.10:3101/ready    # -> "ready"
+#
+# Until this is installed the fleet degrades by design: `logsweep` logs
+# "loki unreachable, filing nothing" once per firing and files no issues, and
+# `loki.query` returns "unavailable: loki unreachable" as a tool error.
+
+[Unit]
+Description=TCP relay: app VLAN (fleet CT 100) -> Loki LAN address 10.0.2.12:3100
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/socat TCP-LISTEN:3101,bind=10.0.1.10,fork,reuseaddr TCP:10.0.2.12:3100
+Restart=always
+RestartSec=5
+User=root
+
+[Install]
+WantedBy=multi-user.target

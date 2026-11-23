@@ -1,0 +1,44 @@
+# The morning recap (AUTOMATIONS.md §3, §5.3). A report-shaped workflow: it
+# produces no code, so there is no verify/push/ci/review/merge stage in the
+# file and none of them runs. Success is the comment, not a commit.
+#
+# The originator (`fleet.originators.recap`) has already gathered every fact
+# into the issue body. The pod's whole job is prose over those tables — which
+# is why its tool list is read-only apart from `gitea.comment`: it has no way
+# to file, label or change anything, so it cannot invent work.
+#
+# Not enabled by adding this file. `automations:` in config.yaml is the
+# authority: with no `recap` entry nothing files a `fleet:recap` issue, and
+# the entry ships `enabled: false`.
+name: recap
+priority: low
+trigger:
+  labels: [fleet:recap]
+change_class: report             # evidence: [report-posted] — see config.example.yaml
+stages:
+  - id: triage
+    pod: { harness: rules }      # label rules, no model call
+
+  - id: fix                      # keep the id: the loop looks the pod stage up by it
+    attempts: 2
+    prompt: prompts/recap.md
+    deliverable: report          # success = report posted, not commits
+    pod:
+      harness: ${harness.ic}
+      model: ${models.ic}
+      tools:
+        - gitea.comment
+        - gitea.search
+        - ledger.query
+        - loki.query
+        - ask
+        - eject
+        - announce
+
+  # A comment nobody is told about is a report nobody reads. Runs before
+  # `close` so the alert quotes the brief while the issue is still the run's.
+  - id: notify
+    run: notify.recap
+
+  - id: close
+    by: author

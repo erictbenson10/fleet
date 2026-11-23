@@ -1,0 +1,111 @@
+# The nightly UI suite (docs/AUTOMATIONS.md §5.4). A report-shaped workflow
+# (§3): it produces no code. Its deliverable is a pass/fail table on the run
+# issue and a filed bug per failure, with a screenshot attached.
+#
+# Not enabled by adding this file. It is reached through the `automations:`
+# entry named `uitest` — that entry is what makes `fleet:uitest` a trigger
+# label for this workflow — and that entry ships `enabled: false`.
+#
+# The stage list is short on purpose: there is nothing to push, nothing for CI
+# to build, nothing to review and nothing to merge, so none of those stages are
+# declared and none of them run.
+name: uitest
+trigger:
+  labels: [fleet:uitest]
+change_class: report
+
+stages:
+  - id: triage
+    pod: { harness: rules }          # label rules, no model call
+
+  # The id stays `fix`. It is not cosmetic: the loop looks the pod stage up by
+  # it (`_fix_stage`, `_fix_harness_name`, the merit-ledger keys), so a stage
+  # called `run` would leave this workflow with no pod spec at all.
+  - id: fix
+    # Allow recovery before a report is published. A terminal partial report
+    # parks the run; further suite attempts require an explicit operator replay.
+    attempts: 2
+    prompt: prompts/uitest.md
+    deliverable: report              # success is the report, not commits (§3)
+    pod:
+      harness: ${harness.ic}
+      model: ${models.ic}
+      # The exact scenario is supplied by the host. Keep routine browser
+      # decisions short enough to fit the unchanged scenario clocks.
+      effort: low
+      # A long sequence of short browser checks must compact before repeated
+      # context consumes its cumulative budget. Verdicts remain host-persisted.
+      dsh:
+        context_window: 32768
+        # This pod reports browser observations, without changing code. Keep
+        # AGENTS.md and local overlays; don't inject the coding handbook on
+        # every request or restore it after every context summary.
+        extra_instruction_files: []
+        subagents: 0
+        # Keep the compactor's normal completion allowance: the reasoning model
+        # otherwise truncates the checkpoint and retries without freeing context.
+        compaction: {auto: true, thresholdRatio: 0.75, retainTokens: 4096, maxTokens: 8192}
+      # No git tools at all: there is no branch, no diff and nothing to push,
+      # and `deliverable: report` above is what tells the loop that "no changes
+      # produced" is this run's *success*, not its failure.
+      tools:
+        - browser.open
+        - browser.batch
+        - browser.click
+        - browser.type
+        - browser.expect
+        - browser.text
+        - browser.screenshot
+        - browser.close
+        # Durable progress (cornerstone/fleet#353): every scenario is recorded
+        # as it completes, so a run that dies — budget, crash, restart — leaves
+        # an honest partial table instead of a silent issue. The report is
+        # published from this persisted state, by the pod or by fleet.
+        - uitest.start
+        - uitest.record
+        - uitest.report
+        - gitea.comment
+        - gitea.issue.create
+        # Attaches the screenshot to the bug it just filed. The `ui` change
+        # class is satisfied by `screenshot` evidence, and a UI bug whose
+        # reader cannot see the defect is a paragraph of prose.
+        - gitea.attach
+        # Lands with the automations core (#158); listed now so this file does
+        # not need a second edit. A tool that is not registered simply cannot
+        # be called — an allowlist entry does not conjure one.
+        - gitea.search
+        - ask
+        - eject
+        - announce
+
+      # ------------------------------------------------------------ grants
+      # Both of these widen the sandbox, and both are scoped to this workflow.
+      # Read `docs/FLEET_ALGORITHM.md` §14 before adding to either.
+
+      # Names, not values. fleetd reads them from /opt/fleet/.env; the pod is
+      # handed them because `sandbox.ENV_ALLOW` is deny-by-default, and no other
+      # workflow asks, so no other pod sees them. `browser.type` substitutes
+      # `$UITEST_PASSWORD` host-side, so the model never holds the password
+      # even though its pod could read the variable.
+      env:
+        - UITEST_USERNAME
+        - UITEST_PASSWORD
+
+      # The app under test and its identity provider. Both are in the lab, and
+      # `sandbox.egress.private_cidrs` drops the lab for every pod — so without
+      # these two lines the suite cannot reach the thing it exists to test.
+      # Each rule is scoped to this pod's own address on the bridge, so the
+      # hole is this pod's and lasts as long as it does.
+      #
+      # `app.example.internal` is listed as *reachable*, not as *targeted*:
+      # which one is used is `params.target` on the automation, and prod runs
+      # only the `read_only` scenarios.
+      egress:
+        - app.staging.example.internal:443
+        - app.example.internal:443
+        - auth.example.internal:443
+
+  # No verify/push/ci/review/merge/smoke: there is no diff. `close` posts the
+  # outcome comment and closes the run's own issue, as it does everywhere else.
+  - id: close
+    by: author

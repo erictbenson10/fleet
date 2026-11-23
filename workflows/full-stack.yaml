@@ -1,0 +1,28 @@
+# Manual dispatch only: fleet crew run owner/repo#123 --workflow full-stack
+# A crew is the connected pods; this task DAG is their workflow graph.
+name: full-stack
+executor: crew
+crew_budget:
+  tokens: 2000000
+  wall_s: 14400
+  max_parallel: 2
+tasks:
+  - id: backend
+    workflow: supervised-feature
+    role: backend
+    instructions: Implement the issue's backend/API changes and document the interface contract for frontend and integration.
+    acceptance: Backend unit tests and regression tests pass; API/schema contracts are explicit; independent review approves.
+    attempts: 3
+  - id: frontend
+    workflow: supervised-feature
+    role: frontend
+    instructions: Implement the issue's frontend changes. Coordinate API expectations with backend using crew handoffs.
+    acceptance: Frontend unit tests cover changed behavior and failure cases; interface contract is explicit; review approves.
+    attempts: 3
+  - id: integrate
+    workflow: supervised-feature
+    role: integration
+    depends_on: [backend, frontend]
+    instructions: Integrate both pinned outputs, resolve API/schema conflicts, and verify the combined change for the issue.
+    acceptance: Both accepted revisions are included, combined tests and CI pass, and independent final-head review approves.
+    attempts: 3

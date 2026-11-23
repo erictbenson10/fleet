@@ -1,0 +1,78 @@
+# Explicit operator dispatch only. Independent review still runs; the operator lands the PR.
+name: supervised-feature
+trigger:
+  labels: []
+stages:
+  - id: triage
+    pod: { harness: rules }          # v1: label rules, no model call
+
+  - id: fix
+    attempts: 3
+    prompt: prompts/feature.md
+    pod:
+      harness: ${harness.ic}
+      model: ${models.ic}
+      tools:
+        - task.plan
+        - git.status
+        - ci.status
+        - ci.logs
+        - crew.send
+        - crew.broadcast
+        - crew.inbox
+        - crew.ack
+        - crew.handoff
+        - crew.respond
+        - crew.status
+        - advice.request
+        - advice.get
+        - git.diff
+        - git.commit
+        - git.push
+        - gitea.comment
+        - gitea.pr.open
+        - gitea.search
+        - gitea.issue.create
+        - gitea.issue.resolve
+        - tests.run
+        - build.run
+        # The `ui` change class requires `screenshot` evidence, and this
+        # allowlist is enforced (#97): without this line the pod is told to
+        # photograph the defect and then denied the only tool that can.
+        - browser.screenshot
+        - ask
+        - eject
+        - partial
+        - claim
+        - release
+        - claims
+        - announce
+        - inbox
+
+  - id: verify
+    gates: [tests-red-green]
+
+  - id: push
+
+  - id: ci
+    wait: combined_status
+
+  - id: review
+    independent_of: fix              # model OR prompt version must differ
+    max_holds: 2
+    verdicts: { approved: park, held: fix, advisory: park }
+    pod:
+      harness: ${harness.review}
+      model: ${models.review}
+      prompt: prompts/critic.md
+      read_only: true
+      tools: [git.diff, git.status, tests.run, build.run, gitea.search, gitea.comment, ci.status, ci.logs, announce, inbox, crew.send, crew.broadcast, crew.inbox, crew.ack, crew.respond, crew.status, review.verdict]
+
+  - id: merge
+    requires: [approved, ci_green, no_overlap, evidence_complete]
+
+  - id: smoke
+    run: staging_smoke
+
+  - id: close
+    by: author

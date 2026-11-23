@@ -1,0 +1,462 @@
+pg_url: postgresql://fleet@localhost:5432/fleet
+timezone: America/Denver   # the zone `automations[].cron` is evaluated in, and the zone every
+                          # automation states its window boundaries in. An IANA name; one this
+                          # host does not know fails the config load rather than silently
+                          # falling back to UTC and firing the 07:00 recap at midnight.
+drain_timeout_s: 600      # SIGTERM: stop admitting, let running attempts finish, then exit
+applications:
+  enabled: false                  # bounded app inference; docs/APPLICATION_RUNS.md
+  token_env: FLEET_APPLICATION_TOKEN
+  model: Qwen3.8-27B-FP8
+  tools: [model.structured_completion]
+  max_pending: 100
+  max_attempts: 3
+  queue_s: 120
+  wall_s: 120
+node:
+  name: fleet-1
+  disk_max: 0.8
+  workdir: /var/lib/fleet/work
+  keep_workspaces: 3
+  sweep_interval_s: 600
+  workdir_max_bytes: 17179869184   # 16 GiB retained-workspace budget
+  session_logs_max_bytes: 8589934592
+  max_active_pods: 12             # includes provisioning, authors and reviewers
+  max_extract_pods: 8             # document jobs have small KV needs but real disk/CPU cost
+  workspace_reserve_bytes: 2147483648  # per active/starting pod on each configured filesystem
+  storage_paths: []               # on CT 100: [/var/lib/docker], after container-storage.py
+# `token_env` names the variable holding the *author* bot's token; `reviewer_token_env`
+# names the one holding the approver's. They must be two different Gitea accounts:
+# protected branches require an approval from a whitelisted approver, and Gitea
+# refuses to let a PR's author approve it. With no reviewer token the fleet still
+# reviews, but Gitea answers the merge 405 "Does not have enough approvals" (#247).
+# `merger_token_env` names a third account's: a protected branch may also carry a
+# merge whitelist (`enable_merge_whitelist`), which the author bot is not on, and
+# then the merge is answered 405 "User not allowed to merge PR". Unset means
+# "merge as the author", which is right for any repo with no merge whitelist.
+gitea:
+  url: https://git.example.internal
+  token_env: GITEA_TOKEN
+  bot_login: claude-bot
+  reviewer_token_env: FLEET_REVIEWER_TOKEN
+  reviewer_login: pr-review-prep-agent
+  merger_token_env: FLEET_MERGER_TOKEN
+  merger_login: pr-merge-agent
+repos:
+  # One entry per repo the daemon polls. Two shapes load:
+  #   - a bare string — the default. Declares the repo with no smoke command,
+  #     so the `smoke` stage stays a no-op.
+  #   - a mapping — may name the command the `smoke` stage runs in the
+  #     attempt's workspace after the merge; its exit code is the verdict
+  #     (0 = pass, anything else parks the run with review:held).
+  # A bare string is a mapping without `smoke_cmd`.
+  # `image` overrides the pod image for that repo's attempts (#90): the base
+  # fleet-pod image is the default, and a repo whose own test/build toolchain
+  # needs more than its baseline declares its own image here instead of
+  # widening the base for every repo.
+  - cornerstone/corner
+  # - name: cornerstone/corner
+  #   image: fleet-pod-corner:1
+  - name: cornerstone/bugfix-testbed
+    # smoke_cmd: make check   # enable once this repo has a real smoke test
+  # Self-hosting: the fleet watches its own repo, so a `bug`-labelled issue
+  # there dispatches a fix run on this same fleet (#26).
+  - cornerstone/fleet
+model_plane:
+  # Both GPUs serve Fleet workloads. Any exclusive reservation requires a new
+  # explicit operator instruction; CODS queue priority does not reserve a GPU.
+  reserved_deployments: []
+  # Per DEPLOYMENT, from each vLLM's own "GPU KV cache size: N tokens" line —
+  # read from the *current* boot of the *current* unit. Both cards run the same
+  # script and report the same size; an earlier revision of this file had @a at
+  # a third of its real size because the number was grepped out of that CT's
+  # journal with no time bound and matched a previous DeepSeek-V4 (TP=2) run.
+  # When these change, read them again; never scale one from the other.
+  kv_pool_tokens:
+    Qwen3.8-27B-FP8@a: 1584579    # 10.0.3.31:8001 (CT 102, GPU 0)
+    Qwen3.8-27B-FP8@b: 1586044    # 10.0.3.32:8002 (CT 103, GPU 1)
+  max_seqs: 256
+  # A lease reserves ctx_reserve x (1 + subagent_headroom): 65536 x 4 = 262,144,
+  # which is six pods per card and twelve across the two — and vLLM agrees per
+  # card ("Maximum concurrency for 262,144 tokens per request: 6.04x"). 65536 is
+  # what a fix pod's own context needs; the headroom is for the subagents it
+  # fans out, which are separate sequences against the same cache. Fewer,
+  # roomier pods is one edit: raise ctx_reserve and leave the pools alone.
+  # `extract` (#222) is per CONCURRENT PAGE CALL, not per document: an extract pod
+  # sends one short call per page or page region (2-10k tokens) — a 248-page plan set
+  # never becomes one sequence — so a document reserves 16384 x (1 + subagent_headroom)
+  # and many of them fit on one card. Sizing it like `fix` would let six documents
+  # occupy a whole GPU's KV pool for calls that use a twentieth of it.
+  ctx_reserve: { triage: 65536, fix: 65536, review: 65536, extract: 16384 }
+  subagent_headroom: 3
+  probe_interval_s: 120
+models:
+  ic: Qwen3.8-27B-FP8
+  review: claude-opus-5
+  extract: Qwen3.8-27B-FP8   # the `extract` workflow kind's model (#222). Its own key on
+                             # purpose: the merit ledger scores extraction per
+                             # (model, entrypoint, effort, dpi), so this is the line you
+                             # move to A/B a model across the next 200 documents.
+
+  # The adversarial re-reviewer (`adversarial-review`, #199). Unset = the review
+  # model. A DIFFERENT group is the point of the stage when one is available:
+  # the second pass exists to find what the first reviewer's blind spot hid.
+  adversary: ""
+harness:
+  ic: dsh
+  review: claude-code            # paid escalation; routine review uses harness.ic
+  effort: medium                # the level pods run at. Written into settings.yaml as
+                                # provider-level `reasoning:` (which SELECTS it). Also the
+                                # merit-ledger key (spec 13b). Unset = neither key = dsh's own
+                                # default, `xhigh`, which is the 300k-1M-token runaway.
+  effort_levels: [low, medium, xhigh]
+                                # declared to dsh as the model entry's `reasoningEfforts` map.
+                                # `effort` MUST be one of these (checked at config load) or dsh
+                                # refuses to boot. Keep the list to what the served endpoint
+                                # honours: vLLM/Qwen3.8 answers anything else with
+                                # 400 "Unexpected reasoning effort". Neither mistake is caught
+                                # by --dump-config — see docs/RUNBOOK.md.
+  # stream_idle_ms goes into the generated settings.yaml provider block (dsh reads no
+  # DSH_STREAM_IDLE_MS env var); template_home is the shared DSH_HOME every per-attempt
+  # home is copied from — deploy/bootstrap-ct.sh builds it, the sentinel only reads it.
+  dsh:
+    bin: /opt/fleet/dsh/node_modules/.bin/dsh
+    node: /usr/local/node-22/bin/node
+    stream_idle_ms: 1800000
+    # Optional serving image-count bounds, keyed by deployment or model group.
+    # Source-built headless only; old images remain accessible through handles.
+    # Example: {Qwen3.8-27B-FP8: 4}, after verifying that endpoint's limit.
+    headless_max_request_images: {}
+    template_home: /opt/fleet/dsh-home-template
+    telemetry: { mode: DISABLED }  # optional native OTLP logs; see docs/DSH_DIAGNOSTICS.md
+    interactive_profile: tui      # `fleet run --interactive` boots this profile; headless exits after one task
+  claude_code:
+    bin: claude
+    args: []                      # safe optional CLI controls; tool/model/MCP overrides are rejected
+  # The `runner` harness (#222): no agent, no prompt, no tool loop — it executes a
+  # workflow stage's declared `entry` as `python -m <entry> --subject <ref> --out <dir>`
+  # in the attempt's checkout, with MODEL_ENDPOINT / MODEL_NAME / EFFORT / FLEET_RUN_ID /
+  # FLEET_STAGE in the environment. `bin` replaces the interpreter outright, which is how
+  # an entrypoint with dependencies the node lacks gets run: `uv run python` inside the
+  # checkout resolves them from the repo, so nothing has to be installed on the node.
+  runner:
+    python: python3
+    bin: ""                       # e.g. "uv run python" for corner's ingest entrypoints
+# Routine reviewers use the local model with an independent critic prompt.
+# Premium use needs an explicit risk or operator escalation, green CI and evidence.
+review_routing:
+  # One local reviewer by default. Full Ultrareview is an explicit, watched
+  # experiment; risk routing alone does not enable a finder fan-out.
+  local_first: true
+  paid_risks: [security, money, pii, migration]
+  paid_on_advisory: false
+  local_call_tokens: 128000
+  paid_call_tokens: 100000
+  paid_run_tokens: 300000
+  paid_day_tokens: 600000
+  call_wall_s: 900
+advice:
+  enabled: true
+  tokens: 32000
+  wall_s: 180
+  max_requests_per_run: 3
+  queue_timeout_s: 600
+ci_wait_timeout_s: 3600
+ci_infra_retries: 3
+ci_webhook_secret_env: FLEET_CI_WEBHOOK_SECRET
+# Paths no pod may write to. A pattern that contains a `/` — the trailing one counts —
+# is ROOT-ANCHORED: `fleet/` fences a top-level `fleet/` and never `src/fleet/**` (#102).
+# A pattern with no `/` is a basename glob matched at any depth (`.env*` catches
+# `client/.env.local`); prefix with `**/` to un-anchor a path (`**/node_modules/`).
+# Matching is case-insensitive. `by_repo` ADDS to `default` for that repo — it never
+# replaces it, so no per-repo line can unfence a secret. A flat `fences: [...]` list
+# still loads and means `default`.
+fences:
+  default: [".env*", "onto/migrations/", ".gitea/workflows/", "fleet/"]
+  by_repo:
+    # The fleet's own repo: its deployed config and unit files stay fenced, its
+    # sources do not — a pod working this backlog has to be able to edit src/fleet.
+    cornerstone/fleet: ["deploy/", "config*.yaml"]
+labels:
+  # The authority on what may start a run. A workflow's own `trigger.labels`
+  # only routes an already-triggered label; a workflow claiming a label that is
+  # not here is skipped with a warning. Add `type:feature` to turn the feature
+  # workflow on — it ships dark on purpose.
+  # `type:consolidation` is deliberately absent: the consolidate automation
+  # files issues that nothing picks up until an operator arms it here (fleet#142
+  # — "NOT labeled for trigger deliberately, the operator arms it"). Filing is safe on
+  # its own; a code-removing pod running unattended for the first time is not.
+  trigger: [bug]
+  # These are matched against the target repo's ACTUAL label strings. corner's
+  # taxonomy is `area:*`, so a bare `ui` here matches nothing: every UI bug
+  # falls through to `code-shaped` and ships with no visual proof at all. That
+  # is the opposite of the intent, and it is invisible — the rule does not
+  # error, it just never fires. Keep these in sync with the target repo.
+  skip: [status:icebox, blocked, needs-human, wontfix]
+  risk: [area:ui, external-api, geometry, invariant, precedence, migration, security, money, pii]
+change_classes:
+  code-shaped: { evidence: [tests-red-green, build-log] }
+  # Report-shaped workflows (recap, uitest, triage, release — docs/AUTOMATIONS.md §3)
+  # produce no code: their deliverable is a comment or a filed issue. `report-posted`
+  # is recorded by the sentinel when the pod called `gitea.comment` on its own issue
+  # or `gitea.issue.create`, and it is the whole of `verify` for these runs — the
+  # "no commits on the branch" rule is the one gate that does not apply to them.
+  report:      { evidence: [report-posted], owner: agent }
+
+  # Removing duplicated code (docs/AUTOMATIONS.md §5.7). `tests-red-green` is
+  # the wrong evidence for it: a correct consolidation changes no behaviour, so
+  # no test goes from red to green, and demanding one would push the pod to
+  # write a test for code it is deleting. What matters instead is that the
+  # suite is green **and no test was edited to make it so** — the failure mode
+  # is a pod that removes a copy, sees a test fail on the import that went
+  # away, and fixes the test. `tests-green-unmodified` is computed in
+  # `reconcile.verify_gates` from the attempt's own commit and `tests.run`
+  # events; it is not something a pod can record, and it fails closed when the
+  # ledger holds no committed paths at all.
+  consolidation: { evidence: [tests-green-unmodified, build-log] }
+  risky-diff:  { evidence: [tests-red-green, build-log, review-rationale] }
+  # `owner: agent` deliberately: a UI bug the agent may not touch is a UI bug
+  # nobody fixes, and UI is where the backlog lives. The gate is the evidence,
+  # not the owner — `screenshot` is required, and the critic holds a UI fix
+  # whose before/after does not show the reported defect and its absence.
+  ui:          { evidence: [screenshot, tests-red-green, real-run], owner: agent }
+  # `real-run` (#201) is the difference between "the tests pass" and "somebody
+  # used it": corner#1547 and corner#1497 both shipped UI flows whose save threw
+  # on every press, with green tests. `real.run` (or a browser.screenshot whose
+  # page actually loaded) records it. Required for the classes where nobody
+  # else will notice — a UI flow, an API route, a feature nobody asked twice
+  # about — and deliberately not for `code-shaped`, where the red/green pair is
+  # the honest evidence and a made-up command would be theatre.
+  api:         { evidence: [tests-red-green, build-log, real-run], owner: agent }
+  feature:     { evidence: [tests-red-green, real-run], owner: agent }
+  human-only:  { risk: [migration, security, money, pii], owner: human }
+  # The evidence an `extract` run must have produced before `deliver` hands the
+  # artifact over (#222). These are paths inside the artifact directory, not
+  # names a pod asserts about itself — fleet checks that the bytes are there.
+  # Listed here for visibility; `config.BUILTIN_EVIDENCE` is the floor in code,
+  # so deleting this line does not silently disarm the check. `pages/` is
+  # required and is the requirement that carries the weight: `evidence-in-text`
+  # is the hallucination gate, it needs the text layer, and without one it
+  # passes with a warning — so a run with no pages would deliver green with that
+  # gate skipped. `facts.json` alone would be a tautology (the runner harness
+  # already refuses to succeed without it). `scoreboard.json` is NOT required:
+  # it exists only for a subject that has labels (corner #1741).
+  data-shaped: { evidence: [facts.json, pages/], owner: agent }
+
+budgets:
+  # `ic` runs on local vLLM on our own GPUs: a token ceiling there is a cloud
+  # cost assumption applied to hardware we already own, and it bites exactly
+  # when the fleet is busy. 0 = no ceiling. What actually limits local work is
+  # the KV pool and the seat count in `model_plane`, which admission enforces
+  # per deployment — capacity, not spend.
+  #
+  # `review` is Opus over the paid API. That ceiling is real money and stays.
+  day: { ic_tokens: 0, review_tokens: 6000000 }
+  # `per_run.tokens` is not a cost guard either — it is the runaway guard, the
+  # thing that stops one attempt looping forever. Keep it, and size it against
+  # what a hard issue honestly costs: the first fleet-authored push spent
+  # 1,711,205 tokens re-deriving a root cause, writing a red test and pushing
+  # it, against this 2,000,000 ceiling. A real issue can legitimately want more.
+  per_run: { tokens: 2000000, wall_s: 1800, attempts: 3 }
+questions: { human_ttl_s: 14400, min_ttl_s: 600, fallback: park }
+lease: { ttl_s: 90 }
+api: { port: 8300, host: 0.0.0.0, token_env: FLEET_ADMIN_TOKEN }   # spec 6b
+sandbox:                                            # per-attempt isolation (#51)
+  mode: none                                        # none = pre-#51 (harness runs on the node); docker = one throwaway container per attempt
+  require: false                                    # true = refuse tests.run/build.run rather than run them on the node when a pod is absent
+  # image: fleet-pod:3    # omit: derived from deploy/pod/VERSION in the deployed tree, so a bump ships by merging
+  cpus: 2.0
+  memory_mb: 4096                                   # node must hold max_pods x this, alongside fleetd + postgres
+  pids: 512
+  tmpfs_mb: 1024                                    # /tmp inside the pod; dsh's spill plugin needs it writable
+  keep_failed: 3                                    # failed pods kept for `docker logs`/`inspect`; 0 = remove like any other
+  network: fleet-pods
+  subnet: 172.31.240.0/24
+  egress:                                           # allow named endpoints, deny the lab, permit mirrors on 80/443
+    allow: ["10.0.1.10:3080", "10.0.3.31:8001", "10.0.3.32:8002", "10.0.1.53:53"]
+    private_cidrs: ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "169.254.0.0/16"]
+    public_ports: [80, 443]
+    resolver: 10.0.1.53                            # pods are pinned here (--dns) and pod.egress grants are resolved by the pod (fleet#402)
+gpu:                                                # `fleet gpu up|down N` (#98): nothing about the box is compiled in
+  host: root@10.0.1.10                             # $FLEET_GPU_HOST overrides for a one-off
+  units: { 0: vllm-qwen@0, 1: vllm-qwen@1 }
+  ports: { 0: 8001, 1: 8002 }                       # where each instance serves /v1/models
+  resident: [0]                                     # `gpu down` refuses these without --force: every pod's model lives there
+  ready_timeout_s: 90
+  poll_s: 2
+ntfy: { topic_alerts: example-alerts, topic_questions: example-questions, enabled: false }
+telemetry:
+  # Where `loki.query` and the `logsweep` automation read corner's prod logs.
+  # NOT Loki's own address: Loki is 10.0.2.12:3100 on services VLAN and this daemon
+  # runs on app VLAN, so traffic goes through the hypervisor host's socat relay,
+  # exactly as Gitea's does. Install deploy/fleet-loki-relay.service (RUNBOOK,
+  # "Prod logs (Loki) from the fleet CT") or every sweep logs `unreachable` and
+  # files nothing — which is the designed behaviour, not an outage.
+  loki_url: http://10.0.1.10:3101
+  timeout_s: 30.0
+timezone: America/Denver    # every `automations[].cron` is evaluated in this zone, never UTC
+automations:
+  - name: mention
+    originator: mention
+    poll_s: 60
+    repos: [cornerstone/corner, cornerstone/fleet]
+    enabled: false
+  # An automation is originator (+ schedule) -> Gitea issue -> the ordinary label
+  # scan -> workflow -> run. Nothing bypasses the ledger, the labels, the fences,
+  # the budgets or the review gate; a cron job that files an issue is visible in
+  # Gitea like any human's and restarts cleanly, because the issue IS the state.
+  # See docs/AUTOMATIONS.md (§1 first) and docs/FLEET_ALGORITHM.md §14.
+  #
+  # Rules:
+  #   * exactly one of `cron` (5-field crontab, in `timezone`) or `poll_s`
+  #   * `repo` or `repos`; a proposal may override it per issue
+  #   * `workflow` makes `fleet:<workflow>` a trigger label for that workflow
+  #     WITHOUT it being in `labels.trigger` — an automations[] entry is operator
+  #     config, so it is the authority for its own label. Originators that file
+  #     ORDINARY work (bug, type:feature) still need those in `labels.trigger`.
+  #   * `enabled: false` keeps the row on the panel and never fires.
+  #   * `params` is handed to the originator verbatim.
+  #   * `fire_on_start: true` fires on the first tick after a restart. Off by
+  #     default, or six deploys in an hour file six recaps.
+  #
+  # Everything here except `ci-failure` ships DISABLED in the example: the
+  # production config on the CT is edited separately, per automation, once its
+  # originator has been watched firing. `fleet automations enable <name>` is the
+  # kv override that turns one on without a config edit.
+  - name: ci-failure            # §5.1 — a red master becomes a tracked, fixable bug
+    originator: ci_failure
+    poll_s: 120
+    repos: [cornerstone/corner, cornerstone/fleet]
+    enabled: true
+  - name: logsweep              # §5.2 — Loki -> clustered, prioritised bugs
+    originator: logsweep
+    cron: "15 */2 * * *"
+    repo: cornerstone/corner
+    params: { window_h: 2, noise_floor: 3, high_count: 5, critical_traceback_count: 10, max_proposals: 10, line_limit: 5000 }
+    enabled: false
+  - name: recap                 # §5.3 — the 07:00 brief
+    originator: recap
+    cron: "0 7 * * *"
+    repo: cornerstone/fleet
+    workflow: recap
+    repos: [cornerstone/corner]
+    params: { rollup_issue: null }
+    enabled: false
+  - name: uitest                # §5.4 — the nightly suite, driven in a real browser
+    originator: uitest
+    cron: "0 1 * * *"
+    repo: cornerstone/corner
+    workflow: uitest
+    params: { target: https://app.staging.example.internal, suite: automations/ui-tests.yaml }
+    enabled: false
+  - name: release               # §5.5 — validate prod nightly; `mode` arms the rollback
+    originator: release
+    cron: "30 2 * * *"
+    repo: cornerstone/corner
+    workflow: release
+    params: { mode: validate }        # validate | validate-rollback
+    enabled: false
+  - name: triage                # §5.6 — unlabelled issues become fleet work
+    originator: triage
+    cron: "*/30 * * * *"
+    repo: cornerstone/corner
+    workflow: triage
+    enabled: false
+    params:
+      max_batch: 15                                 # issues per batch = one pod's reading list
+      # excerpt_chars: 700                         # of each issue's body carried into the batch
+      # retriage_after_h: 168                       # a marker for a batch that never ran expires after a week
+  - name: consolidate           # §5.7 — weekly duplicate hunt (fleet#142)
+    originator: consolidate
+    cron: "0 3 * * 0"
+    repo: cornerstone/corner
+    workflow: consolidate
+    enabled: false
+    params: { max_groups: 5 }
+scheduling:
+  priority_repos: [cornerstone/cods]
+  aging_interval_s: 3600
+  aging_max_steps: 1
+  # One spare job across each model group, usable by CODS or critical work.
+  # Zero preserves full background utilization. See docs/SCHEDULING.md.
+  urgent_headroom_jobs: 0
+
+originate:
+  # An originator that wants to file 200 issues is a bug. The excess is logged
+  # and dropped, and the firing is still recorded as ok with the cap in its detail.
+  max_proposals: 20
+escalation:
+  # What a pod's `**REJECT:**` escalates to (docs/AUTOMATIONS.md §4). The rule is
+  # consumed by WP-B2; the config lives here so a deployment can arm it without a
+  # code change. Escalation runs on the review tier — real money — hence the cap.
+  rejected: { model: claude-opus-5, harness: claude-code, max_per_day: 5 }
+
+ci:                                                 # how `ci_wait` reads a commit's combined status (#111)
+  # Closed set of contexts that must be green, per repo. A repo not listed
+  # waits on every context whose job the Actions run did not mark `skipped`:
+  # a job Gitea skips by `if:` (the deploy job on `pull_request`) keeps its
+  # commit status at `pending` forever and must not hold a PR.
+  required_contexts: {}
+  wait_deadline_s: 3600                             # then park with "CI never reported"
+stale_prs:                                          # sweep for approved-and-green fleet PRs that fall behind base (#408)
+  # Runs every tick, same cadence as the review feeder: lists open, mergeable,
+  # fleet-authored PRs on the trigger repos that carry the fleet reviewer's
+  # approval on the current head while the head sits behind base, and merges
+  # the base in with `style=merge` — merge, never rebase, because a rebase
+  # invalidates the approval riding on the head on this Gitea.
+  max_updates_per_tick: 3                           # bounded: at most this many branch updates per tick (0 disables)
+  park_after_updates: 3                             # a PR updated this often without merging is parked with a comment naming the treadmill
+park_churn:                                         # sweep for budget-parked branches whose attempt chain stopped converging
+  # Runs every tick: judges each branch's trailing window of `wip.carried`
+  # parks on empty attempts, displacement/path oscillation, repeated located
+  # [BLOCKING] findings and repeated failing CI contexts. Any one trigger
+  # parks the branch's latest attempt under `needs-human` with the evidence.
+  max_parks_per_tick: 3                             # bounded: at most this many churn parks per tick (0 disables)
+  window: 3                                         # trailing parks judged per branch (2+)
+  min_efficiency: 0.15                              # displacement/path below this reads as oscillation
+  min_path_lines: 50                                # path floor for the oscillation trigger (added + deleted lines)
+  empty_attempt_lines: 15                           # a park under this many lines is an empty attempt; two in a row trigger
+  max_displacement_files: 50                      # a window touching more files is skipped, not half-diffed
+tick_s: 10                                          # reconcile loop period (s)
+retry_backoff_s: 30                                 # retry backoff after an infra/harness failure (s); FLEET_RETRY_BACKOFF_S still overrides
+origin_base: null                                   # local clone origins for dev/tests (<base>/<repo>.git); FLEET_ORIGIN_BASE still overrides
+
+# Native meeting workflow (workflows/meeting.yaml). Enable only after installing
+# /etc/fleet/meetings.env with FLEET_MEETINGS_TOKEN, MEETINGS_NC_PASS and
+# MEETINGS_LLM_KEY. Secretary receives only the dedicated meetings token.
+meetings:
+  enabled: false
+  nc_url: https://cloud.example.internal
+  nc_user: secretary
+  stt_url: http://10.0.3.33:9000
+  llm_url: http://10.0.3.30:4000
+  # The primary is ${models.ic}; fallback aliases must be locally served.
+  fallback_models: []
+  retry_s: 30
+  max_attempts: 12
+  ntfy_url: ""
+  followups_repo: ""        # cornerstone/corner enables existing Secretary follow-ups
+  gitea_token_env: MEETINGS_GITEA_TOKEN
+
+# Credit accounting is always visible; resource enforcement requires a pilot.
+credits: { enabled: false }
+
+# Native OpenDesign studio transport (workflows/open-design.yaml). Enable only
+# after installing the pinned DSH runtime (integrations/open-design) and
+# provisioning FLEET_OPEN_DESIGN_TOKEN; studio keys touch /api/open-design/* only.
+open_design:
+  enabled: false
+  admit_while_paused: false
+  repo: cornerstone/fleet
+  home: /var/lib/fleet/open-design
+  template_home: /opt/fleet/open-design-dsh-home
+  runtime: /opt/fleet/open-design-dsh-runtime
+  # The served model's image-per-prompt limit, from the vLLM unit's
+  # `--limit-mm-per-prompt {"image": N}` (read it off the running unit; the
+  # Qwen3.8-27B-FP8 deployments serve 4). With N > 0, Fleet's per-pod copy of a
+  # studio session replays only the newest N images — older ones become a named
+  # text placeholder, and each drop is logged in the run's events.jsonl and
+  # dropped-images.json — instead of the whole conversation 400ing with
+  # "At most N image(s) may be provided in one prompt" (#401). The studio keeps
+  # its own uncapped conversation. 0 (default) leaves the session untouched.
+  max_request_images: 0

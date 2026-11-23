@@ -1,0 +1,64 @@
+# The nightly prod release check (docs/AUTOMATIONS.md §5.5).
+#
+# Report-shaped: no pod, no tokens, no branch. Every stage is a host-side
+# action in `src/fleet/actions/release.py`, resolved through the `ACTIONS`
+# registry by its `run:` name.
+#
+# The stage list encodes the whole policy, which is the point of workflows
+# being files:
+#
+#   clean night   http -> ui -> telemetry -> report   (comment the table, close)
+#   bad night     http fails -> rollback -> escalate  (critical, comment, ntfy,
+#                                                      issue stays open)
+#
+# `when: all_ok` on the later validations is deliberate. Running a ten-minute
+# browser suite against a prod whose `/health` already failed spends a pod to
+# learn something already known, and it buries the real failure under a second
+# one. `when: previous_failed` is the mirror image: the recovery stages exist
+# only for the night the checks go red.
+name: release
+priority: high
+executor: actions
+trigger:
+  labels: [fleet:release]
+
+stages:
+  - id: triage
+    pod: { harness: rules }        # label rules only — same as every workflow
+
+  # Cheapest first, and the only stage that can prove prod actually answers a
+  # question: `/health` reports on the process, not on whether the process can
+  # do its job. The authenticated chat round trip is what catches the outage
+  # class this automation exists for.
+  - id: validate.http
+    run: validate.http
+
+  # WP-C4. Until `workflows/uitest.yaml` is loaded this reports `skipped` in
+  # the evidence and in the comment — visibly, not silently.
+  - id: validate.ui
+    run: validate.ui
+    when: all_ok
+
+  # WP-C2's Loki relay. Same rule: unreachable is `skipped`, never a pass.
+  - id: validate.telemetry
+    run: validate.telemetry
+    when: all_ok
+    params:
+      telemetry_window: 30m
+
+  # P4. Refuses unless the operator armed `params: {mode: validate-rollback}`
+  # in config.yaml on the CT; alerts on every firing, refusal included.
+  - id: release.rollback
+    run: release.rollback
+    when: previous_failed
+
+  - id: report
+    run: release.report
+    when: all_ok
+
+  # Always the last word on a bad night, whether or not a rollback ran or
+  # worked: label `priority:critical`, comment the table, alert, leave the
+  # issue open, park the run.
+  - id: escalate
+    run: release.escalate
+    when: previous_failed

@@ -1,0 +1,155 @@
+--- a/packages/llm/llm-pi-ai/src/adapter.ts
++++ b/packages/llm/llm-pi-ai/src/adapter.ts
+@@ -372,6 +372,7 @@
+           attachments,
+           resolveImageAccess: ref => this.config.resolveImageAccess?.(attachments, ref),
+           maxRequestImageBytes: profile.maxRequestImageBytes,
++          ...profile.maxRequestImages === undefined ? {} : { maxRequestImages: profile.maxRequestImages },
+           requestImagePolicy: {
+             maxPixels: profile.requestImagePixelBudget,
+             maxBytes: profile.requestImageMaxBytes,
+--- a/packages/llm/llm-pi-ai/src/config.ts
++++ b/packages/llm/llm-pi-ai/src/config.ts
+@@ -170,6 +170,8 @@
+    * requests instead of being rejected by a request-size cap.
+    */
+   maxRequestImageBytes?: number
++  /** Positive image-occurrence limit per request; omission leaves count unbounded. */
++  maxRequestImages?: number
+   /** Total-pixel budget for each deterministic inline request version. */
+   requestImagePixelBudget?: number
+   /**
+@@ -339,6 +341,7 @@
+   websocketConnectTimeoutMs: z.natural(),
+   streamIdleTimeoutMs: z.number().min(Number.MIN_VALUE).max(MAX_TIMER_DELAY_MS).default(DEFAULT_STREAM_IDLE_TIMEOUT_MS),
+   maxRequestImageBytes: z.number().step(1).min(1).default(DEFAULT_MAX_REQUEST_IMAGE_BYTES),
++  maxRequestImages: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER),
+   requestImagePixelBudget: z.number().step(1).min(1).default(DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET),
+   requestImageMaxBytes: z.number().step(1).min(1).default(DEFAULT_REQUEST_IMAGE_MAX_BYTES),
+   retryPolicy: RetryPolicySchema,
+@@ -429,6 +432,10 @@
+       throw new Error(
+         `llm-pi-ai: provider "${provider}" streamIdleTimeoutMs must be a positive finite number no greater than ${MAX_TIMER_DELAY_MS}`,
+       )
++    }
++    if (source.maxRequestImages !== undefined
++      && (!Number.isSafeInteger(source.maxRequestImages) || source.maxRequestImages <= 0)) {
++      throw new Error(`llm-pi-ai: provider "${provider}" maxRequestImages must be a positive safe integer`)
+     }
+     const maxRequestImageBytes = source.maxRequestImageBytes ?? DEFAULT_MAX_REQUEST_IMAGE_BYTES
+     if (!Number.isInteger(maxRequestImageBytes) || maxRequestImageBytes <= 0) {
+--- a/packages/llm/llm-pi-ai/src/context.ts
++++ b/packages/llm/llm-pi-ai/src/context.ts
+@@ -221,6 +221,8 @@
+   resolveImageAccess: ImageAttachmentAccessResolver
+   /** Request-level bound on base64-encoded image payload; omission leaves every image in place. */
+   maxRequestImageBytes?: number
++  /** Maximum represented image occurrences; omission leaves count unbounded. */
++  maxRequestImages?: number
+   /** Route pixel and raw encoded-byte budgets. */
+   requestImagePolicy?: ImageRequestPolicy
+ }
+@@ -242,9 +244,9 @@
+ /**
+  * Convert harness history to a pi-ai Context while resolving durable images.
+  * Tool result names are recovered from preceding assistant tool calls. When
+- * the accumulated base64 image payload exceeds `maxRequestImageBytes`, the
+- * oldest images are replaced by text placeholders until the request fits, so
+- * an image-heavy session keeps clearing gateway request-size caps.
++ * image count exceeds `maxRequestImages` or the accumulated base64 payload
++ * exceeds `maxRequestImageBytes`, oldest occurrences become accessible text
++ * handles until both bounds fit. Durable messages and image bytes are retained.
+  * @param options - the harness request; `options.system`, else a leading `system` message, maps to pi-ai's single `systemPrompt` slot.
+  * @param images - attachment provider, current path resolver, and request limits.
+  * @param onReplayDegrade - forwarded to {@link toPiAssistant} for each assistant message.
+@@ -270,7 +272,7 @@
+   images: PiImageRequestContext,
+   onReplayDegrade?: (reason: string) => void,
+ ): Promise<PiContext> {
+-  const { attachments, resolveImageAccess, maxRequestImageBytes } = images
++  const { attachments, resolveImageAccess, maxRequestImageBytes, maxRequestImages } = images
+   const requestImagePolicy = images.requestImagePolicy ?? {
+     maxPixels: DEFAULT_REQUEST_IMAGE_PIXEL_BUDGET,
+     maxBytes: DEFAULT_REQUEST_IMAGE_MAX_BYTES,
+@@ -279,6 +281,7 @@
+   const split = splitSystemPrompt(options)
+   const requestMessages = offloadRequestImagesWithPolicy(split.messages, {
+     representation: 'base64',
++    ...maxRequestImages === undefined ? {} : { maxImages: maxRequestImages },
+     ...maxRequestImageBytes === undefined ? {} : { maxBytes: maxRequestImageBytes },
+     byteQuantum: 1,
+     byteLength: ref => Math.min(ref.bytes, requestImagePolicy.maxBytes),
+@@ -287,6 +290,7 @@
+   const requestImages = await prepareRequestImages(requestMessages, attachments, requestImagePolicy, options.signal)
+   const exactMessages = offloadRequestImagesWithPolicy(requestMessages, {
+     representation: 'base64',
++    ...maxRequestImages === undefined ? {} : { maxImages: maxRequestImages },
+     ...maxRequestImageBytes === undefined ? {} : { maxBytes: maxRequestImageBytes },
+     byteQuantum: 1,
+     byteLength: ref => (requestImages.get(ref.attachmentId) as RequestImageAttachment).bytes,
+--- /dev/null
++++ b/packages/llm/llm-pi-ai/tests/fleet-image-limits.spec.ts
+@@ -0,0 +1,63 @@
++import { describe, expect, it, vi } from 'vitest'
++import { AttachmentId, ImageVariantId } from '@deepseek-ai/dsh-attachment'
++import type { AttachmentStore, ImageAttachmentRef, RequestImageAttachment } from '@deepseek-ai/dsh-attachment'
++import { createUserMessage, ToolCallId } from '@deepseek-ai/dsh-llm'
++import type { ContentBlock } from '@deepseek-ai/dsh-llm'
++import { Config, resolveProfiles } from '../src/config.ts'
++import { toPiContext } from '../src/context.ts'
++
++const ref: ImageAttachmentRef = {
++  attachmentId: AttachmentId(`sha256:${'a'.repeat(64)}`), mediaType: 'image/png',
++  bytes: 3, width: 1, height: 1,
++}
++const shared: ContentBlock = { type: 'image', attachment: ref }
++const readImageRequest = vi.fn(async (value: ImageAttachmentRef): Promise<RequestImageAttachment> => ({
++  attachment: value, variantId: ImageVariantId(`sha256:${'b'.repeat(64)}`),
++  mediaType: 'image/png', data: Uint8Array.of(1, 2, 3), bytes: 3,
++  width: 1, height: 1, depth: 'uchar', space: 'srgb', hasAlpha: true,
++}))
++const attachments = { readImageRequest, imageHostPath: () => undefined } as unknown as AttachmentStore
++const user = (content: ContentBlock[]) => createUserMessage({ content, source: { kind: 'plugin', plugin: 'test' } })
++
++describe('Fleet image-count serving limits', () => {
++  it.each([
++    [undefined, undefined, 6], [4, undefined, 4], [1, undefined, 1],
++    [4, 8, 2], [4, 16, 4], [4, 1, 0],
++  ])('projects repeated nested images with count=%s and bytes=%s', async (limit, bytes, expected) => {
++    const history = [user([
++      shared, shared,
++      { type: 'tool-result', toolCallId: ToolCallId('outer'), content: [
++        shared, { type: 'tool-result', toolCallId: ToolCallId('inner'), content: [shared, shared] },
++      ] },
++    ]), user([{ type: 'text', text: 'latest screenshot' }, shared])]
++    const before = JSON.stringify(history)
++    const context = await toPiContext({ provider: 'fleet', model: 'vision', messages: history }, {
++      attachments, resolveImageAccess: () => undefined,
++      ...limit === undefined ? {} : { maxRequestImages: limit },
++      ...bytes === undefined ? {} : { maxRequestImageBytes: bytes },
++    })
++    const represented = JSON.stringify(context.messages).match(/"type":"image"/g) ?? []
++    expect(represented).toHaveLength(expected)
++    expect(JSON.stringify(history)).toBe(before)
++    if (expected > 0) expect(JSON.stringify(context.messages.at(-1))).toContain('"type":"image"')
++    if (expected < 6) expect(JSON.stringify(context.messages)).toContain(String(ref.attachmentId))
++  })
++
++  it('keeps four images at the exact count boundary', async () => {
++    const context = await toPiContext({ provider: 'fleet', model: 'vision', messages: [user([shared, shared, shared, shared])] }, {
++      attachments, resolveImageAccess: () => undefined, maxRequestImages: 4,
++    })
++    expect(JSON.stringify(context.messages).match(/"type":"image"/g)).toHaveLength(4)
++  })
++
++  it('carries the declared count through schema and route resolution', () => {
++    const config = Config({ providers: { openai: { maxRequestImages: 4 } } })
++    expect(resolveProfiles(config.providers).get('openai')?.maxRequestImages).toBe(4)
++    expect(resolveProfiles({ openai: {} }).get('openai')?.maxRequestImages).toBeUndefined()
++  })
++
++  it.each([0, -1, 1.5, Number.NaN, Infinity, Number.MAX_SAFE_INTEGER + 1])('rejects invalid image count %s', (value) => {
++    expect(() => Config({ providers: { openai: { maxRequestImages: value } } })).toThrow()
++    expect(() => resolveProfiles({ openai: { maxRequestImages: value } })).toThrow(/maxRequestImages/)
++  })
++})

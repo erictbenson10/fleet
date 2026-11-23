@@ -1,0 +1,9 @@
+[Unit]
+Description=Bound Fleet container build cache and old image versions
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/opt/fleet/.venv/bin/python /opt/fleet/deploy/container-gc.py
+Nice=10

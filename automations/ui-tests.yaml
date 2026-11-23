@@ -1,0 +1,424 @@
+# The nightly UI suite the `uitest` automation runs against the real Corner app
+# (docs/AUTOMATIONS.md §5.4). Read `docs/FLEET_ALGORITHM.md` §14 for how it runs.
+#
+# These are **scenarios, not scripts**. A pod with a browser walks each one in
+# order, in plain English, and decides whether what it saw matches `expect`. The
+# selectors in `hints` are the ones corner's own Playwright suite uses
+# (`client/e2e/`); they are hints because the app moves and a suite that only
+# knows one selector reports a redesign as fifteen bugs.
+#
+# Fields:
+#   id          stable, and half of the dedup key `uitest:<id>` — renaming one
+#               loses its filed bug's history, so don't.
+#   steps       what to do, in order.
+#   expect      what must be true at the end. A miss is the failure the pod files.
+#   read_only   does this scenario change any state a person would notice?
+#               A `read_only: false` scenario is **skipped when the target is
+#               prod** — the suite is not allowed to send a campaign, mail a
+#               broker, or leave rows in the customer's account.
+#   timeout_s   wall clock for the whole scenario, browser waits included.
+#   note        why a judgement call went the way it did. Read before changing it.
+#
+# `{target}` is substituted by the originator with `params.target`.
+#
+# A surface that is *absent* — a panel that no longer exists, a route that 404s
+# because the feature moved — is a `skipped` row with the reason, never a filed
+# bug. The suite is a checked-in file and the app ships daily; the pod is told
+# to tell those two apart (`prompts/uitest.md`).
+
+version: 1
+suite: corner-ui
+scenarios:
+  - id: login
+    read_only: true
+    timeout_s: 180
+    steps:
+      - "open {target}"
+      - "if an Authentik sign-in page appears, submit the username stage with $UITEST_USERNAME, then fill and submit the separate password stage with $UITEST_PASSWORD"
+      - "wait for the app to come back and settle"
+    expect:
+      - "the app loads signed in: the header is present and the user menu button shows the test user"
+      - "no error page, no redirect loop back to the sign-in form"
+    hints:
+      username_field: 'input[name="uidField"], input[type="email"], input[type="text"]'
+      password_field: 'input[type="password"]'
+      primary_submit: 'button[type="submit"]'
+      app_ready: 'input[placeholder="Search address, APN, or ask anything"]'
+      header: ".workspace-header, .v2-cmd"
+      user_menu: 'button[aria-haspopup="menu"]'
+    note: >-
+      Everything after this depends on it, and the whole suite is one browser
+      session, so a failure here is reported once and the rest of the run is
+      recorded as blocked rather than as fourteen more failures.
+
+  - id: map-renders
+    read_only: true
+    depends_on: [login]
+    timeout_s: 120
+    steps:
+      - "with the app open, wait for the map to finish its first paint"
+    expect:
+      - "a Mapbox canvas is present and has drawn something — not a blank or grey panel"
+      - "no 'invalid access token' or 'failed to load map' message anywhere on the page"
+    hints:
+      canvas: "canvas.mapboxgl-canvas, .mapboxgl-map canvas"
+    note: >-
+      A missing Mapbox key does not degrade — it takes the whole app down
+      (docs/design notes on local verification), so this is the cheapest
+      early warning there is.
+
+  - id: search-parcel
+    read_only: true
+    depends_on: [login]
+    timeout_s: 120
+    steps:
+      - "click the search box in the header"
+      - "type an address that exists in the loaded data, e.g. '100 EXAMPLE BLVD'"
+      - "wait for the results dropdown and pick the first parcel result"
+    expect:
+      - "a results dropdown appears with at least one parcel result"
+      - "choosing it moves the map and opens the property drawer"
+    hints:
+      search_input: 'input[placeholder="Search address, APN, or ask anything"]'
+      drawer: ".v2-inspector"
+
+  - id: parcel-card
+    read_only: true
+    depends_on: [login]
+    timeout_s: 120
+    steps:
+      - "with a parcel selected from the previous scenario, read the property drawer"
+    expect:
+      - "the drawer shows an owner name and an APN, both non-empty"
+      - "the drawer starts below the header rather than under it"
+    hints:
+      drawer: ".v2-inspector"
+
+  - id: chat-grounded
+    read_only: true
+    depends_on: [login]
+    timeout_s: 300
+    steps:
+      - "open the AI chat pane"
+      - "ask 'who owns 100 EXAMPLE BLVD'"
+      - "wait for the answer to finish streaming"
+    expect:
+      - "an answer appears that names an owner"
+      - "the answer carries at least one citation chip or a 'used N sources' block — an answer with no grounding at all is a failure"
+    hints:
+      pane: "#ai-pane"
+      input: 'input[placeholder="Search address, APN, or ask anything"]'
+      citation: "#ai-pane .ai-markdown [data-slot='hover-card-trigger']"
+      sources: "Used"
+    note: >-
+      Marked read-only although it does leave a chat thread row under the test
+      user and spends a little model budget. It reads property data, touches
+      nobody else's state, and chat is the feature most worth knowing about at
+      07:00 — a suite that cannot check it on prod is not worth running there.
+
+  - id: campaigns-panel
+    read_only: true
+    depends_on: [login]
+    timeout_s: 120
+    steps:
+      - "click Campaigns in the left rail"
+      - "wait for the campaign workspace to open"
+    expect:
+      - "the campaign workspace panel opens"
+      - "it lists campaigns, or says plainly that there are none — an empty panel with no message is a failure"
+    hints:
+      button: "Campaigns"
+      panel: 'aside[aria-label="Campaign workspace"]'
+
+  - id: report-open
+    read_only: true
+    depends_on: [login]
+    timeout_s: 240
+    steps:
+      - "from a campaign or a property, open a report that has already been generated"
+      - "wait for the report to render"
+    expect:
+      - "the report renders with its sections and does not stop at a spinner or an error card"
+      - "no 'empty output' or 'failed to generate' text"
+    note: >-
+      *Open* an existing report; never generate one. Generating is minutes of
+      model time and a row in someone's account, which is exactly what
+      `read_only` is for — if no generated report can be found, record the
+      scenario as skipped and say so.
+
+  - id: mail-inbox
+    read_only: true
+    depends_on: [login]
+    timeout_s: 180
+    steps:
+      - "open the Corner Mail surface"
+      - "wait for the message list to load"
+    expect:
+      - "the inbox lists messages, or says it is empty"
+      - "no sync error and no perpetual loading state"
+    note: >-
+      Read only, and it must stay that way: never open a draft's send control,
+      never approve a draft. If this surface is not reachable for the test user
+      at all, that is a `skipped`, not a bug.
+
+  - id: settings
+    read_only: true
+    depends_on: [login]
+    timeout_s: 120
+    steps:
+      - "open the settings surface from the user menu"
+    expect:
+      - "the settings page renders its fields"
+      - "no unhandled error and no blank panel"
+
+  - id: theme-toggle
+    read_only: true
+    depends_on: [login]
+    timeout_s: 120
+    steps:
+      - "open {target}/api/theme?set=v1 and go back to the app"
+      - "note how the app looks"
+      - "open {target}/api/theme?set=v2 and go back to the app"
+    expect:
+      - "both settings load the app without an error"
+      - "the two look different — the toggle actually changes the theme"
+      - "end on v2, which is the default"
+    hints:
+      cookie: "corner-theme"
+
+  - id: listings-price-chips
+    read_only: true
+    depends_on: [login]
+    timeout_s: 180
+    steps:
+      - "return to the map"
+      - "pan or zoom to an area where listings exist"
+    expect:
+      - "price chips are drawn on the map for listed properties"
+      - "a chip shows a formatted price, not 'NaN', 'undefined' or a bare number"
+
+  - id: saved-search
+    read_only: false
+    depends_on: [login]
+    timeout_s: 180
+    steps:
+      - "run a search, then save it"
+      - "reload the app and open the saved searches list"
+      - "delete the search you just saved"
+    expect:
+      - "the search is saved, survives the reload, and can be deleted again"
+    note: >-
+      Writes a row, so prod never runs it. It also cleans up after itself: a
+      suite that leaves debris behind is a suite people turn off.
+
+  - id: people-contacts
+    read_only: true
+    depends_on: [login]
+    timeout_s: 180
+    steps:
+      - "open the People / contacts surface"
+      - "wait for it to load"
+    expect:
+      - "contacts are listed, or the empty state says so"
+      - "a listed contact shows a name — a row of blanks is a failure"
+
+  - id: bug-reporter
+    read_only: true
+    depends_on: [login]
+    timeout_s: 120
+    steps:
+      - "click the bug reporter button in the header"
+      - "wait for the modal"
+      - "close the modal without submitting"
+    expect:
+      - "the modal opens with its description field and the screenshot control"
+      - "closing it returns to the app with nothing filed"
+    hints:
+      button: 'button[title="Report a bug or request a feature"]'
+      modal: "#bug-report-modal"
+    note: >-
+      Never press Submit. Submitting files a real issue in cornerstone/corner,
+      which is a nightly issue nobody asked for.
+
+  # ── Find buyers (corner #2347 + #2349/#2351/#2355/#2356, 2026-09-15) ────────
+  # The find-buyers campaign kind: Create → Background (the study) → Find →
+  # Filter → Prepare → Reach out → Hear back → LOI. These scenarios walk the
+  # first four stages as the test user and clean up after themselves with the
+  # delete verb. They create rows in the test account on purpose
+  # (`read_only: false`), so they are skipped on prod and run on staging.
+  # Nothing here files mail, sends anything, or dials: the "File to Outlook"
+  # verb is looked at, never pressed.
+
+  - id: fb-create-surface
+    depends_on: [login]
+    read_only: false
+    timeout_s: 180
+    steps:
+      - "click Campaigns in the left rail and wait for the campaign workspace"
+      - "click New, then choose the kind 'Have a seller, find buyers'"
+      - "wait for the Create surface to settle"
+    expect:
+      - "the surface is the find-buyers Create form, not the old five-step targeting wizard: a NAME field, a LISTING field whose placeholder starts 'Search any property', a DOCUMENTS drop, a SEARCH AREA block, and one 'Study the property' chip that is disabled with 'pick the listing first' beside it"
+      - "no 'Next: targeting' button, no asset-class or square-footage form"
+      - "under the LISTING field, either rows of the test user's own listings, or (an account with no uploads) no rows and no empty box until the field is focused"
+    hints:
+      campaigns: 'button[aria-label="Campaigns"]'
+      new_button: 'button:has-text("New")'
+      kind: "Have a seller, find buyers"
+      create: '[data-testid="fb-create"]'
+      name_field: 'input[aria-label="Campaign name"]'
+      listing_field: 'input[role="combobox"][aria-label="Search any property"]'
+      study_chip: '[data-testid="fb-study"]'
+
+  - id: fb-subject-search
+    depends_on: [login, fb-create-surface]
+    read_only: false
+    timeout_s: 240
+    steps:
+      - "on the Create surface, type 'uitest find buyers' into NAME"
+      - "click into the LISTING field and type a street address from the loaded data — try '2 N Example Ave' first, then '101 N Sample St' if the first returns nothing"
+      - "wait for result rows under the field, then click the first row that is a parcel/address (not a business row)"
+      - "wait for the surface to settle"
+    expect:
+      - "typing produced result rows within a few seconds (each row an address with a city/asset-class subtitle); an account with its own listings shows those first, marked 'your listing'"
+      - "after the click, the field shows the picked address, a star marker appears on the map at the property, a 3 mi radius is drawn, and the 'Study the property' chip becomes enabled"
+      - "the picked subject's card does NOT say 'your listing' or 'for sale' unless it really is the test user's listing"
+      - "no '[object Object]' anywhere on the surface"
+    hints:
+      listing_field: 'input[role="combobox"][aria-label="Search any property"]'
+      rows: '[role="listbox"] [data-kind]'
+      study_chip: '[data-testid="fb-study"]'
+    note: >-
+      If neither address returns a row, that is a fail (the county search is
+      the field's whole job now), not a skip.
+
+  - id: fb-subject-map-click
+    depends_on: [login, fb-subject-search]
+    read_only: false
+    timeout_s: 240
+    steps:
+      - "with the Create surface open and a subject already picked, click 'Pick a different listing' (or the equivalent verb that clears the subject) so the field is asking again"
+      - "click directly on a parcel on the map, away from the current star"
+      - "wait for the surface to settle"
+    expect:
+      - "the clicked parcel becomes the subject: the field shows its address, the star moves there, the study chip is enabled"
+      - "the property drawer (the parcel record panel) does NOT open over the campaign workspace"
+    hints:
+      pick_different: "Pick a different listing"
+      property_panel: '[data-workspace-panel="property"]'
+    note: >-
+      If no parcel is clickable because the map has no parcel layer at this
+      zoom, zoom in to street level over downtown first. If the map genuinely
+      offers nothing to click, record skipped with the reason.
+
+  - id: fb-study
+    depends_on: [login, fb-subject-search]
+    read_only: false
+    timeout_s: 420
+    steps:
+      - "click 'Study the property'"
+      - "watch the reading: a trace of steps (brochure, assessor, plan set, permits, licence, documents, profile, angles) should fill in one by one"
+      - "wait until the Background surface settles — either a study with a profile, facts and angles, or the no-evidence fallback ('Find buyers on asset class and radius')"
+    expect:
+      - "while reading, the surface shows a live trace and a running chip ('Studying the property'); it never sits on a bare spinner"
+      - "when it settles, there is either a study (angles listed, a 'Find buyers' chip) or the explicit no-evidence sentence with its two chips — never an empty panel"
+      - "if the study fails, the failure says why in words (never '[object Object]'), the trace stays with the failed step marked, no shimmering placeholder lines remain, and a toast with the same words appears"
+      - "the header reads 'Finding buyers · <address>' and 'saved' appears after the study is kept"
+    hints:
+      study_chip: '[data-testid="fb-study"]'
+      surface: '[data-testid="fb-study"]'
+      find_chip: '[data-testid="fb-find"]'
+      known_facts: '[data-testid="fb-subject-known"]'
+
+  - id: fb-find
+    depends_on: [login, fb-study]
+    read_only: false
+    timeout_s: 600
+    steps:
+      - "from the Background surface click 'Find buyers' (or 'Find buyers on asset class and radius')"
+      - "wait for the Find surface: the list should land, then the checks fill in over the next minute or two"
+      - "open one row by clicking it"
+    expect:
+      - "the Find surface shows a headline sentence with counts ('N found on M angles within 3 mi …') and a ranked list of business candidates with distance and a why line"
+      - "each row's checks fill in from 'checking' to a checked state; the open row has ONE foot chip and only sourced words (no invented claims)"
+      - "no row says 'checked yesterday' for a check that just ran; no '[object Object]'; no console-style error text"
+    hints:
+      surface: '[data-testid="fb-find-surface"]'
+      trace: '[data-testid="fb-find-trace"]'
+    note: >-
+      The Find runs the engine on the server and may take a couple of minutes;
+      that is not a failure. An empty list with an honest sentence ('nothing
+      found within 3 mi') is a pass; an empty list with no sentence is a fail.
+
+  - id: fb-filter
+    depends_on: [login, fb-find]
+    read_only: false
+    timeout_s: 420
+    steps:
+      - "click the Filter chip on the Find surface"
+      - "on the Filter surface: keep the first candidate (the green check), drop the second (the red x, then confirm/next), mark the third as later (the clock)"
+      - "use undo once and confirm the last decision reverts"
+      - "create the list with the primary chip when the queue is done or when the surface offers it"
+    expect:
+      - "each verb moves to the next card and the counts in the sentence update (kept / dropped / later)"
+      - "undo restores the previous card and its count"
+      - "creating the list lands on the next stage (Prepare) with the kept targets listed; the dropped one is not among them"
+    hints:
+      surface: '[data-testid="fb-filter-surface"]'
+      keep: '[data-testid="fb-filter-keep"]'
+      drop: '[data-testid="fb-filter-drop"]'
+      next: '[data-testid="fb-filter-next"]'
+      undo: '[data-testid="fb-filter-undo"]'
+      later: '[data-testid="fb-filter-later"]'
+      sync_error: '[data-testid="fb-filter-sync-error"]'
+
+  - id: fb-prepare-no-send
+    depends_on: [login, fb-filter]
+    read_only: false
+    timeout_s: 240
+    steps:
+      - "on the Prepare surface, open one target lane and read its draft and talking points"
+      - "look for the filing verb ('File to Outlook') and any call/visit verbs — do NOT press File to Outlook"
+    expect:
+      - "the draft is composed from the campaign's own facts (address, angle words); the talking points are a numbered list"
+      - "there is no Send button anywhere: filing to Outlook is the only outbound verb, and it is not pressed by this suite"
+      - "the timeline ruler and lanes render without overlapping labels"
+    note: >-
+      Never press File to Outlook — it creates a real draft in the connected
+      mailbox. Reading the verb is the test.
+
+  - id: fb-delete-campaign
+    depends_on: [login, fb-subject-search]
+    read_only: false
+    timeout_s: 240
+    steps:
+      - "go back to the campaign list (the back arrow or Campaigns in the rail)"
+      - "hover the 'uitest find buyers' row and click its Delete verb (aria-label 'Delete uitest find buyers')"
+      - "in the dialog, read the words, press Escape once (it should close), reopen it, click Cancel (it should close), reopen it, then click Delete"
+    expect:
+      - "the dialog is an 'Are you sure' with the campaign name, a sentence naming what goes with it, 'This cannot be undone.', Cancel focused by default and a red Delete"
+      - "Escape and Cancel both close it without deleting"
+      - "Delete removes the row from the list, the footer count drops by one, a 'Campaign deleted' toast appears, and nothing says 'Archive this campaign instead'"
+    hints:
+      delete_verb: 'button[aria-label^="Delete "]'
+      dialog: '[data-testid="campaign-delete-dialog"]'
+      confirm: '[data-testid="campaign-delete-dialog-confirm"]'
+      cancel: '[data-testid="campaign-delete-dialog-cancel"]'
+    note: >-
+      This is the cleanup for the scenarios above. If the campaign was never
+      created (an earlier scenario failed before naming it), record skipped and
+      say so; do not delete anything else in the account.
+
+  - id: sign-out
+    read_only: true
+    depends_on: [login]
+    timeout_s: 120
+    steps:
+      - "open the user menu"
+      - "click Sign out"
+    expect:
+      - "the session ends and the app shows the signed-out state or the sign-in page"
+    hints:
+      user_menu: 'button[aria-haspopup="menu"]'
+      menu: '[role="menu"]'
+    note: "Last on purpose: it ends the session every other scenario needs."

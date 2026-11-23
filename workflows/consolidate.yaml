@@ -1,0 +1,107 @@
+# The consolidation workflow (docs/AUTOMATIONS.md §5.7, fleet#142/#166).
+#
+# The same spine as `feature.yaml`, because removing code is still: a pod, a
+# verify gate, a push, CI, a critic, a merge. Three things differ, and they are
+# the whole point of the file.
+#
+# 1. `prompts/consolidate.md` inverts `prompts/fix.md`. Everywhere else the pod
+#    is told "smallest change that fixes the reported problem"; here it is told
+#    to delete a copy and update every caller, which is a deliberately wide
+#    blast radius.
+# 2. `change_class: consolidation` pins the class rather than deriving it from
+#    labels. A duplicate-removal issue carries no label the rules in `triage()`
+#    could read as "behaviour-preserving refactor", and it needs its own
+#    evidence set.
+# 3. That evidence set is `[tests-green-unmodified, build-log]` — see
+#    `change_classes.consolidation` in config.yaml. `tests-red-green` is the
+#    wrong question here: a correct consolidation makes no test go from red to
+#    green, because behaviour does not change. What matters instead is that the
+#    suite is green **and the pod did not edit a test to make it so**, which is
+#    computed from the ledger in `reconcile.verify_gates`, not claimed by the
+#    pod.
+#
+# Not enabled by adding this file. There are two switches, and they are
+# different:
+#
+# * `automations[].consolidate.enabled` decides whether the detector ever runs
+#   and files anything. It ships `false`. Turning it on also makes the
+#   `fleet:consolidate` label the loop stamps on those issues a live trigger
+#   for this workflow (§2.1) — an `automations[]` entry is the authority for
+#   its own label — so `enabled: true` alone is enough to put a code-removing
+#   pod on the fleet's own findings.
+# * `labels.trigger` decides whether a `type:consolidation` issue a *human*
+#   files starts a run. It does not list `type:consolidation`, so until an
+#   operator adds it the daemon logs "workflow consolidate is skipped: its
+#   trigger labels type:consolidation are not in labels.trigger". That line is
+#   correct and expected on a box that has not armed this yet (fleet#142:
+#   "NOT labeled for trigger deliberately — the operator arms it").
+#
+# The implementation stage keeps `id: fix`. That id is not cosmetic — the loop
+# looks the stage up by it (`_fix_stage`, `_fix_harness_name`, the merit-ledger
+# keys), so a stage called `remove` would leave the run with no pod spec.
+name: consolidate
+priority: low
+trigger:
+  labels: [type:consolidation]
+change_class: consolidation
+stages:
+  - id: triage
+    pod: { harness: rules }          # v1: label rules, no model call
+
+  - id: fix
+    attempts: 3
+    prompt: prompts/consolidate.md
+    pod:
+      harness: ${harness.ic}
+      model: ${models.ic}
+      tools:
+        - git.status
+        - git.diff
+        - git.commit
+        - git.push
+        - gitea.comment
+        - gitea.pr.open
+        - gitea.search
+        - gitea.issue.create
+        - tests.run
+        - build.run
+        # No `browser.screenshot`: a consolidation changes nothing a person can
+        # see, and a screenshot would be evidence of nothing. If a copy under
+        # client/src turns out to be behaviourally different, that is a
+        # `**DECLINED:**`, not a photograph.
+        - ask
+        - eject
+        - partial
+        - claim
+        - release
+        - claims
+        - announce
+        - inbox
+
+  - id: verify
+    gates: [tests-green-unmodified]
+
+  - id: push
+
+  - id: ci
+    wait: combined_status
+
+  - id: review
+    independent_of: fix              # model OR prompt version must differ
+    max_holds: 2
+    verdicts: { approved: merge, held: fix, advisory: park }
+    pod:
+      harness: ${harness.review}
+      model: ${models.review}
+      prompt: prompts/critic.md
+      read_only: true
+      tools: [git.diff, git.status, tests.run, build.run, gitea.search, gitea.comment, review.verdict]
+
+  - id: merge
+    requires: [approved, ci_green, no_overlap, evidence_complete]
+
+  - id: smoke
+    run: staging_smoke
+
+  - id: close
+    by: author

@@ -1,0 +1,62 @@
+# The smallest config worth starting from. Every key here is one you would
+# change; everything else keeps its default (src/fleet/config.py), and
+# config.example.yaml shows every key with the reasons behind it. The Docker demo
+# does not read this file.
+#
+# Running real work additionally needs a Gitea instance, bot accounts on it with
+# API tokens, and an OpenAI-compatible model endpoint.
+#
+# Use it with FLEET_CONFIG=config.quickstart.yaml (or copy it to config.yaml).
+
+# The Postgres ledger. FLEET_PG_URL in the environment wins over this line.
+pg_url: postgresql://fleet@localhost:5432/fleet
+
+gitea:
+  url: https://gitea.example.com   # your Gitea's base URL
+  token_env: GITEA_TOKEN           # the variable holding the bot's API token; never the token itself
+  bot_login: fleet-bot             # the account that token belongs to; it pushes branches and opens PRs
+  # A second bot account that approves pull requests: Gitea does not let a PR's
+  # author approve it. Without its token Fleet still reviews, but a protected
+  # branch refuses the merge.
+  reviewer_token_env: FLEET_REVIEWER_TOKEN
+  reviewer_login: fleet-reviewer
+
+# The repositories Fleet polls for labelled issues, as owner/name.
+repos:
+  - your-org/your-repo
+
+# Issues carrying one of these labels start a run.
+labels:
+  trigger: [bug]
+
+# Which model each tier runs on, by name. A model's endpoint is a row in the
+# fleet.models table, not a config key: see "Change the served model" in
+# docs/RUNBOOK.md.
+models:
+  ic: your-model          # the implementer tier: what pods run on, routine review included
+  review: claude-opus-5   # the paid tier, run by claude-code: escalated reviews and escalated tasks
+
+# The agent program a pod runs, for the same two tiers.
+harness:
+  ic: dsh              # expected under /opt/fleet/dsh (see harness.dsh in config.example.yaml)
+  review: claude-code  # runs the `claude` CLI found on PATH
+
+# Capacity per model deployment: the KV-cache size your model server reports at
+# start-up. Without an entry here admission does not check capacity at all.
+# model_plane:
+#   kv_pool_tokens:
+#     your-model: 1500000
+
+# The daemon's HTTP API. Read endpoints need no token, so keep it off public
+# interfaces. Writes need the token in FLEET_ADMIN_TOKEN.
+api:
+  host: 127.0.0.1
+
+# none = the agent runs on this host as the daemon's user and inherits its
+# environment, tokens included. docker = one throwaway container per attempt,
+# which needs the pod image (see docs/SANDBOX_ALGORITHM.md).
+sandbox:
+  mode: none
+
+# The zone scheduled automations are evaluated in (an IANA name).
+timezone: UTC

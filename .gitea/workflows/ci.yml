@@ -1,0 +1,113 @@
+name: fleet CI
+
+on:
+  workflow_dispatch: {}
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  fleet-ci:
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    runs-on: linux
+    container:
+      image: ghcr.io/astral-sh/uv:python3.12-bookworm
+    # The runner reaches PyPI and registries but not deb.debian.org, and a
+    # `services:` postgres is not resolvable from the job container on this
+    # act_runner. So Postgres comes from the `pgserver` wheel (dev extra) and
+    # tests/conftest.py starts its own cluster from those binaries. initdb
+    # refuses to run as root, hence the unprivileged user.
+    steps:
+      - name: Checkout
+        env:
+          CHECKOUT_TOKEN: ${{ github.token }}
+        run: |
+          # Use the same internal Gitea endpoint as the IL runners. The
+          # public-host override points to a proxy without a Git route.
+          # Send authentication on the first request, scoped to this clone;
+          # keep credentials out of both the URL and .git/config.
+          CHECKOUT_AUTH=$(printf 'x-access-token:%s' "$CHECKOUT_TOKEN" | base64 | tr -d '\n')
+          printf '::add-mask::%s\n' "$CHECKOUT_AUTH"
+          GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0=http.http://10.0.2.10:3000/.extraheader \
+          GIT_CONFIG_VALUE_0="Authorization: Basic $CHECKOUT_AUTH" \
+            git clone http://10.0.2.10:3000/${{ github.repository }}.git .
+          unset CHECKOUT_AUTH CHECKOUT_TOKEN
+          git checkout ${{ github.sha }}
+
+      - name: Unprivileged test user
+        run: |
+          useradd -m -s /bin/bash fleetci
+          chown -R fleetci:fleetci .
+          mkdir -p /home/fleetci/.cache && chown -R fleetci:fleetci /home/fleetci
+          # the uv image pins UV_CACHE_DIR=/cache/uv (root-owned); hand it to the test user
+          mkdir -p /cache/uv && chown -R fleetci:fleetci /cache
+
+      - name: Install dependencies
+        run: su fleetci -c 'uv sync --locked --extra dev'
+
+      - name: Lint (ruff)
+        run: su fleetci -c 'uv run --locked ruff check .'
+
+      - name: Tests
+        run: su fleetci -c 'uv run --locked pytest -q -ra -p no:cacheprovider --require-postgres --timeout=120 --durations=10 --cov=fleet --cov-report=term'
+
+      - name: Build and smoke installed package
+        run: su fleetci -c 'bash scripts/check-package.sh'
+
+  # ── Deploy (hypervisor-host, app VLAN) ─────────────────────────────────────────────
+  # Same job shape as cornerstone/corner's deploy-staging: an in-file
+  # `needs:` gate rather than a separate workflow_run trigger (which this
+  # Gitea does not reliably fire — recorded in DECISIONS). The runner reaches
+  # the Proxmox host by its mgmt VLAN address (the existing act-runner → hypervisor-host:22
+  # firewall rule) and drives the CT with `pct exec`; `hypervisor-host` is a Mac-only
+  # ssh alias and does not resolve inside the runner container.
+  deploy:
+    runs-on: linux
+    needs: [fleet-ci]
+    if: github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.fleet-ci.result == 'success'
+    concurrency:
+      # Gitea enters concurrency before the runner evaluates `if`, and cancels
+      # Waiting/Blocked jobs even with cancel-in-progress=false. Skipped PRs
+      # and failed CI must not cancel deploys or each other's skipped checks.
+      group: ${{ github.ref == 'refs/heads/master' && github.event_name == 'push' && needs.fleet-ci.result == 'success' && 'fleet-deploy' || format('fleet-deploy-skip-{0}', github.run_id) }}
+      cancel-in-progress: false
+    container:
+      image: alpine:3.19
+    env:
+      SHA: ${{ github.sha }}
+      FLEET_CTID: ${{ secrets.FLEET_CTID }}
+      HYPERVISOR: 10.0.1.10
+    steps:
+      - name: Tools + SSH key
+        env:
+          FLEET_SSH_KEY: ${{ secrets.FLEET_SSH_KEY }}
+        run: |
+          ok=0; for attempt in 1 2 3 4 5; do apk add --no-cache openssh-client bash curl && { ok=1; break; }; echo "apk failed (attempt ${attempt}/5) — retrying in 10s"; sleep 10; done
+          [ "$ok" = 1 ] || { echo "INFRA FAILURE: apk install failed — not a code failure"; exit 1; }
+          [ -n "$FLEET_CTID" ] || { echo "FLEET_CTID secret is not set"; exit 1; }
+          [ -n "$FLEET_SSH_KEY" ] || { echo "FLEET_SSH_KEY secret is not set"; exit 1; }
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          printf '%s\n' "$FLEET_SSH_KEY" > ~/.ssh/fleet_deploy_key
+          chmod 600 ~/.ssh/fleet_deploy_key
+          ssh-keyscan -T 10 "$HYPERVISOR" >> ~/.ssh/known_hosts 2>/dev/null || true
+
+      # Stage the supervisor outside the live tree. It installs the stop policy,
+      # drains before changing code/venv, and holds a host lock through smoke and
+      # rollback. SHA is supplied by CI, never by a pod or issue body.
+      - name: Drain + deploy + verify
+        run: |
+          ssh -i ~/.ssh/fleet_deploy_key -o ConnectTimeout=10 -o StrictHostKeyChecking=accept-new root@$HYPERVISOR \
+            "pct exec $FLEET_CTID -- bash -s -- '$SHA'" <<'REMOTE'
+          set -e
+          cd /opt/fleet
+          set -a; . /opt/fleet/.env; set +a
+          git fetch -q origin
+          script=$(mktemp /tmp/fleet-rollout.XXXXXX.py)
+          trap 'rm -f "$script"' EXIT
+          git show "$1:deploy/rollout.py" > "$script"
+          python3 "$script" "$1" --cut-release
+          REMOTE

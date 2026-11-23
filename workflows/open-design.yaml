@@ -1,0 +1,24 @@
+name: open-design
+executor: design
+trigger: {submit: true}
+change_class: design
+# Site cloning can still be making progress after 30 minutes. Give design turns
+# the four-hour window used for long-running Fleet work.
+pod_budget: {tokens: 300000, wall_s: 14400}
+stages:
+  - id: fix
+    attempts: 1
+    deliverable: artifact
+    pod:
+      harness: open-design
+      model: ${models.ic}
+      entry: open-design
+      effort: low
+      dsh:
+        subagents: 0
+        # Match Fleet's fix-stage reservation; runtime still clamps to the model.
+        context_window: 262144
+        extra_instruction_files: []
+      tools: [announce]
+  - id: deliver
+    by: open-design

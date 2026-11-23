@@ -1,0 +1,127 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 620" width="1080" height="620" role="img" aria-labelledby="t d">
+  <title id="t">Fleet architecture</title>
+  <desc id="d">The headless fleetd daemon reads labelled issues and CI status from the issue tracker and keeps durable state in a Postgres ledger. Its sentinel starts one pod per attempt: a harness and agent in their own workspace, on the host by default or in a throwaway container when the sandbox is on, calling a self-hosted model server, or the Anthropic API through the claude-code harness for the paid tier. The pod acts through fleet-mcp, a per-attempt tool server that checks policy on every call, records events and evidence in the ledger, and pushes branches and opens pull requests on the tracker. It runs on the host when pods are sandboxed and as a child of the harness otherwise. The daemon itself submits the review verdict, merges and closes. An operator steers the daemon from a terminal control plane over its HTTP API.</desc>
+  <style>
+    .bg { fill: #ffffff; stroke: #d0d7de; }
+    .box { fill: #f6f8fa; stroke: #afb8c1; }
+    .own { fill: #ddf4ff; stroke: #54aeff; }
+    .inner { fill: #ffffff; stroke: #54aeff; }
+    .line { stroke: #57606a; stroke-width: 1.5; fill: none; }
+    .head { fill: #57606a; }
+    text { font-family: -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: #1f2328; font-size: 13px; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+    .t { font-weight: 600; font-size: 14px; }
+    .t2 { font-weight: 600; font-size: 13px; }
+    .s { fill: #59636e; font-size: 12px; font-weight: 400; }
+    .lbl { fill: #59636e; font-size: 12px; }
+    .sec { fill: #59636e; font-size: 12px; font-weight: 600; letter-spacing: 1.2px; }
+    @media (prefers-color-scheme: dark) {
+      .bg { fill: #0d1117; stroke: #30363d; }
+      .box { fill: #161b22; stroke: #4b535d; }
+      .own { fill: #121d2f; stroke: #1f6feb; }
+      .inner { fill: #0d1117; stroke: #1f6feb; }
+      .line { stroke: #9198a1; }
+      .head { fill: #9198a1; }
+      text { fill: #e6edf3; }
+      .s, .lbl, .sec { fill: #9198a1; }
+    }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path class="head" d="M0,0 L10,5 L0,10 z"/>
+    </marker>
+  </defs>
+
+  <rect class="bg" x="0.5" y="0.5" width="1079" height="619" rx="10"/>
+
+  <text class="sec" x="24" y="38">ARCHITECTURE</text>
+  <rect class="own" x="850" y="27" width="12" height="12" rx="2"/>
+  <text class="lbl" x="868" y="38">Fleet</text>
+  <rect class="box" x="918" y="27" width="12" height="12" rx="2"/>
+  <text class="lbl" x="936" y="38">external service</text>
+
+  <!-- issue tracker -->
+  <rect class="box" x="230" y="56" width="826" height="62" rx="8"/>
+  <text class="t" x="643" y="83" text-anchor="middle">Issue tracker (Gitea)</text>
+  <text class="s" x="643" y="103" text-anchor="middle">issues · labels · pull requests · reviews · CI (Gitea Actions)</text>
+
+  <!-- operator -->
+  <rect class="box" x="24" y="208" width="140" height="100" rx="8"/>
+  <text class="t" x="94" y="235" text-anchor="middle">Operator</text>
+  <text class="s" x="94" y="255" text-anchor="middle">TUI control plane</text>
+  <text class="s mono" x="94" y="276" text-anchor="middle">fleet watch</text>
+  <text class="s mono" x="94" y="293" text-anchor="middle">fleet q</text>
+  <text class="lbl" x="94" y="328" text-anchor="middle">or straight to Postgres</text>
+  <text class="lbl" x="94" y="344" text-anchor="middle">with <tspan class="mono">--pg</tspan></text>
+
+  <!-- fleetd -->
+  <rect class="own" x="230" y="186" width="220" height="144" rx="8"/>
+  <text x="244" y="209"><tspan class="t mono">fleetd</tspan><tspan class="s" dx="8">headless daemon</tspan></text>
+  <rect class="inner" x="242" y="220" width="196" height="48" rx="6"/>
+  <text class="t2" x="340" y="240" text-anchor="middle">reconcile loop</text>
+  <text class="s" x="340" y="257" text-anchor="middle">admit · CI · review · merge</text>
+  <rect class="inner" x="242" y="276" width="196" height="46" rx="6"/>
+  <text class="t2" x="340" y="295" text-anchor="middle">sentinel</text>
+  <text class="s" x="340" y="312" text-anchor="middle">wraps each attempt</text>
+
+  <!-- ledger -->
+  <rect class="own" x="558" y="218" width="170" height="80" rx="8"/>
+  <text class="t" x="643" y="245" text-anchor="middle">Postgres ledger</text>
+  <text class="s" x="643" y="265" text-anchor="middle">runs · attempts · events</text>
+  <text class="s" x="643" y="282" text-anchor="middle">routes · claims · models</text>
+
+  <!-- fleet-mcp -->
+  <rect class="own" x="836" y="196" width="220" height="128" rx="8"/>
+  <text class="t mono" x="946" y="222" text-anchor="middle">fleet-mcp</text>
+  <text class="s" x="946" y="243" text-anchor="middle">tool server, one per attempt</text>
+  <text class="s" x="946" y="260" text-anchor="middle">policy re-read on every call</text>
+  <text class="s" x="946" y="283" text-anchor="middle">on the host when sandboxed,</text>
+  <text class="s" x="946" y="300" text-anchor="middle">a child of the harness otherwise</text>
+
+  <!-- pod -->
+  <rect class="own" x="230" y="404" width="826" height="70" rx="8"/>
+  <text class="t" x="643" y="431" text-anchor="middle">Pod, one per attempt</text>
+  <text class="s" x="643" y="453" text-anchor="middle">harness and agent (<tspan class="mono">dsh</tspan> by default) in its own workspace: on the host by default, a throwaway container with <tspan class="mono">sandbox.mode: docker</tspan></text>
+
+  <!-- models -->
+  <rect class="box" x="230" y="540" width="540" height="56" rx="8"/>
+  <text class="t" x="500" y="564" text-anchor="middle">Model servers</text>
+  <text class="s" x="500" y="583" text-anchor="middle">self-hosted, OpenAI-compatible (vLLM) · each attempt is pinned to one deployment</text>
+  <rect class="box" x="800" y="540" width="256" height="56" rx="8"/>
+  <text class="t" x="928" y="564" text-anchor="middle">Anthropic API</text>
+  <text class="s" x="928" y="583" text-anchor="middle">paid tier: escalated reviews and tasks</text>
+
+  <!-- arrows -->
+  <path class="line" d="M300,118 V185" marker-end="url(#a)"/>
+  <text class="lbl" x="290" y="148" text-anchor="end">labelled issues,</text>
+  <text class="lbl" x="290" y="164" text-anchor="end">CI status</text>
+
+  <path class="line" d="M380,186 V119" marker-end="url(#a)"/>
+  <text class="lbl" x="390" y="148">review verdict,</text>
+  <text class="lbl" x="390" y="164">merge, close</text>
+
+  <path class="line" d="M946,196 V119" marker-end="url(#a)"/>
+  <text class="lbl" x="936" y="148" text-anchor="end">push, open PR,</text>
+  <text class="lbl" x="936" y="164" text-anchor="end">comment</text>
+
+  <path class="line" d="M164,258 H229" marker-end="url(#a)"/>
+  <text class="lbl" x="197" y="249" text-anchor="middle">HTTP API</text>
+
+  <path class="line" d="M451,258 H557" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text class="lbl" x="504" y="249" text-anchor="middle">durable state</text>
+
+  <path class="line" d="M836,258 H729" marker-end="url(#a)"/>
+  <text class="lbl" x="782" y="249" text-anchor="middle">events, evidence</text>
+
+  <path class="line" d="M340,330 V403" marker-end="url(#a)"/>
+  <text class="lbl" x="350" y="362">starts the harness with a workspace,</text>
+  <text class="lbl" x="350" y="378">context pack, policy and budgets</text>
+
+  <path class="line" d="M946,404 V325" marker-end="url(#a)"/>
+  <text class="lbl" x="936" y="369" text-anchor="end">every tool call</text>
+
+  <path class="line" d="M500,474 V539" marker-end="url(#a)"/>
+  <text class="lbl" x="510" y="512">prompts, over the OpenAI-compatible API</text>
+  <path class="line" d="M928,474 V539" marker-end="url(#a)"/>
+  <text class="lbl" x="918" y="512" text-anchor="end">the claude-code harness</text>
+</svg>
